@@ -7,6 +7,7 @@ import { $, $$, toast, debounce, fmtDist, fmtDur, fmtClock, fmtCoord, escapeHtml
 import { store, placeId } from './store.js';
 import { MapCore } from './mapcore.js';
 import { searchPlaces, reverseGeocode, searchNearby, resolvePlace, enrichPlace } from './search.js';
+import { rankResults, matchHistory, TIERS } from './rank.js';
 import { parseOpeningHours, openingStatus, weekTable, plusCode, shortPlusCode } from './address.js';
 import { VEHICLES, routeSpeedFeatures } from './routing.js';
 import { fetchSignsInView, fetchSpeedLimitsInView, overpass } from './overpass.js';
@@ -449,19 +450,42 @@ qEl.addEventListener('focus', () => { if (app.mode !== 'search') enterSearch(); 
 $('#btnSearchBack').addEventListener('click', exitSearch);
 $('#btnClear').addEventListener('click', () => { qEl.value = ''; $('#btnClear').classList.add('hidden'); renderRecent(); qEl.focus(); });
 
+// Kết quả hiển thị theo nhóm: Lịch sử → Gần bạn → Nơi nổi tiếng → Xa hơn → Kết quả khác (xem rank.js)
+function renderRanked(ranked, { loading = false, q = '' } = {}) {
+  app.searchResults = ranked.map(x => x.place);
+  const hereLabel = app.myPos ? 'Gần bạn' : 'Gần khu vực đang xem';
+  let html = '', last = null;
+  ranked.forEach((x, i) => {
+    if (x.tier !== last) {
+      last = x.tier;
+      const t = x.tier === 'near' ? hereLabel : TIERS.find(t => t.id === x.tier).title;
+      html += `<div class="section-title tier-${x.tier}">${t}</div>`;
+    }
+    const icon = x.tier === 'history' ? (x.src === 'saved' ? STAR_ICO : CLOCK_ICO) : PIN_ICO;
+    html += placeItem(x.place, icon, `data-sr="${i}"`);
+  });
+  if (loading) html += '<div class="spinner"></div>';
+  else if (!ranked.length) html = `<div class="empty">Không tìm thấy “${escapeHtml(q)}”.<br>Thử nhập địa chỉ đầy đủ hơn, ví dụ: “35 Tràng Tiền, Hoàn Kiếm, Hà Nội”.</div>`;
+  $('#results').innerHTML = html;
+}
+const searchNear = () => app.myPos || [map.getCenter().lng, map.getCenter().lat];
+
 const doSearch = debounce(async (q) => {
   searchCtl?.abort(); searchCtl = new AbortController();
-  $('#results').innerHTML = '<div class="spinner"></div>';
+  const near = searchNear();
   try {
-    const near = app.myPos || [map.getCenter().lng, map.getCenter().lat];
     const res = await searchPlaces(q, near, searchCtl.signal);
     if (qEl.value.trim() !== q) return;
-    app.searchResults = res;
-    $('#results').innerHTML = res.length
-      ? `<div class="section-title">Kết quả</div>` + res.map((p, i) => placeItem(p, PIN_ICO, `data-sr="${i}"`)).join('')
-      : `<div class="empty">Không tìm thấy “${escapeHtml(q)}”.<br>Thử nhập địa chỉ đầy đủ hơn, ví dụ: “35 Tràng Tiền, Hoàn Kiếm, Hà Nội”.</div>`;
+    const ranked = res.length === 1 && res[0].type === 'coord'
+      ? [{ place: res[0], tier: 'near' }]
+      : rankResults({ q, near, results: res, history: store.history, saved: store.places.saved });
+    renderRanked(ranked, { q });
   } catch (e) {
-    if (e.name !== 'AbortError') $('#results').innerHTML = '<div class="empty">Lỗi kết nối khi tìm kiếm.</div>';
+    if (e.name !== 'AbortError') {
+      const hist = matchHistory(q, store.history, store.places.saved, near);
+      renderRanked(hist, { q });
+      $('#results').insertAdjacentHTML('beforeend', '<div class="empty">Lỗi kết nối khi tìm kiếm.</div>');
+    }
   }
 }, 320);
 
@@ -469,6 +493,8 @@ qEl.addEventListener('input', () => {
   const q = qEl.value.trim();
   $('#btnClear').classList.toggle('hidden', !q);
   if (q.length < 2) { renderRecent(); return; }
+  // Lịch sử hiện ngay khi gõ, kết quả trên mạng nối vào sau
+  renderRanked(matchHistory(q, store.history, store.places.saved, searchNear()), { loading: true, q });
   doSearch(q);
 });
 qEl.addEventListener('keydown', e => {

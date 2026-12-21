@@ -105,6 +105,24 @@ Mã nguồn trong `js/router/`. Chạy trong Web Worker nên không làm giật 
 
 > Các app thương mại có dữ liệu tắc đường thời gian thực vì họ thu thập GPS từ hàng triệu người dùng. VNav không có nguồn đó. Không có key TomTom, app chỉ có dự báo và báo cáo trên chính máy của bạn, không biết được tắc đường thật đang xảy ra ở nơi khác.
 
+## Thứ tự kết quả tìm kiếm
+
+Kết quả được chia nhóm và hiện theo thứ tự (mã: `js/rank.js`):
+
+1. **Lịch sử**: nơi bạn đã chọn trước đây và nơi đã lưu, nếu khớp với từ đang gõ. Nhóm này hiện ngay khi gõ, không cần chờ mạng. Nơi chọn nhiều lần được xếp trên.
+2. **Gần bạn**: khớp từ khoá và cách bạn không quá 10 km, gần nhất lên trước. Chưa có vị trí thì tính theo vùng bản đồ đang xem.
+3. **Nơi nổi tiếng**: sân bay, ga, thành phố, điểm du lịch, bảo tàng, đảo, vườn quốc gia, nơi có trang Wikipedia…
+4. **Xa hơn**: khớp từ khoá nhưng xa, gần hơn lên trước.
+5. **Kết quả khác**: chỉ khớp một phần từ khoá.
+
+Cách so khớp:
+
+- Gõ có dấu hay không dấu đều được: "ho hoan kiem" tìm ra "Hồ Hoàn Kiếm".
+- Hiểu một số viết tắt: hn, hcm, sg, bv (bệnh viện), dh (đại học), ks (khách sạn), q (quận), p (phường).
+- Từ đang gõ dở được khớp theo phần đầu của từ ("phở th" khớp "Phở Thìn"). Các từ đã gõ xong phải khớp nguyên từ.
+- Mỗi lần tìm, app hỏi hai lượt song song: một lượt quanh vị trí của bạn, một lượt toàn quốc theo mức độ nổi tiếng. Nhờ vậy danh sách có cả nơi gần lẫn nơi nổi tiếng.
+- Với Vietmap/Goong, kết quả gợi ý chưa có toạ độ, nên không xếp được theo khoảng cách. Các kết quả đó giữ nguyên thứ tự của nhà cung cấp.
+
 ## Nguồn dữ liệu (mở, miễn phí, không cần API key)
 
 - Bản đồ: © OpenStreetMap contributors, [OpenFreeMap](https://openfreemap.org)
@@ -154,6 +172,7 @@ vnav/
 ├── js/drive.js           chế độ lái xe tự do
 ├── js/overpass.js        biển báo, camera, giới hạn tốc độ (OSM)
 ├── js/search.js          tìm kiếm, địa chỉ, quanh đây
+├── js/rank.js            xếp hạng kết quả tìm kiếm (lịch sử → gần → nổi tiếng → xa → khác)
 ├── js/icons.js           vẽ biển báo kiểu QCVN 41, mũi tên rẽ
 ├── js/store.js           cài đặt, địa điểm đã lưu
 ├── js/config.js          địa chỉ các nguồn dữ liệu

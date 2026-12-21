@@ -47,6 +47,7 @@ function photonToPlace(f) {
     address: addr.full,
     postcode: addr.postcode,
     category: catLabel(p.osm_key, p.osm_value),
+    osmValue: p.osm_value, placeType: p.type,
     lngLat: f.geometry.coordinates,
     osm: p.osm_type && p.osm_id ? `${p.osm_type}${p.osm_id}` : undefined,
     extent: p.extent
@@ -63,25 +64,39 @@ function nominatimToPlace(r) {
     ...fa,
     fullAddress: fa.full,
     category: catLabel(r.category || r.class, r.type),
+    osmValue: r.type, placeType: r.addresstype,
+    importance: r.importance != null ? +r.importance : undefined,
+    wiki: !!(r.extratags?.wikidata || r.extratags?.wikipedia),
     lngLat: [+r.lon, +r.lat],
     osm: r.osm_type ? `${r.osm_type[0].toUpperCase()}${r.osm_id}` : undefined,
     extratags: r.extratags
   };
 }
 
-async function osmSearch(q, near, signal) {
+async function photon(q, near, signal) {
   const params = new URLSearchParams({ q, limit: '10', bbox: VN_SEARCH_BBOX });
-  if (near) { params.set('lat', near[1]); params.set('lon', near[0]); params.set('location_bias_scale', '0.3'); }
-  let results = [];
-  try {
-    const j = await fetchJSON(`${SOURCES.photon}?${params}`, { signal, timeout: 8000 });
-    results = j.features.map(photonToPlace);
-  } catch (e) {
-    if (e.name === 'AbortError') throw e;
+  if (near) {   // chỉ ưu tiên vị trí: lấy các nơi gần bạn
+    params.set('lat', near[1]); params.set('lon', near[0]);
+    params.set('zoom', '13'); params.set('location_bias_scale', '0.1');
   }
+  const j = await fetchJSON(`${SOURCES.photon}?${params}`, { signal, timeout: 8000 });
+  return j.features.map(photonToPlace);
+}
+
+// Hai lượt tìm song song: (1) quanh vị trí của bạn, (2) toàn quốc theo độ nổi tiếng.
+// Gộp lại để bộ xếp hạng (rank.js) có đủ cả nơi gần lẫn nơi nổi tiếng.
+async function osmSearch(q, near, signal) {
+  const [a, b] = await Promise.allSettled([photon(q, near, signal), near ? photon(q, null, signal) : Promise.resolve([])]);
+  if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+  const results = [];
+  const push = list => {
+    for (const m of list) if (!results.some(r => (r.osm && r.osm === m.osm) || (haversine(r.lngLat, m.lngLat) < 50 && r.name === m.name))) results.push(m);
+  };
+  if (a.status === 'fulfilled') push(a.value);
+  if (b.status === 'fulfilled') push(b.value);
   if (results.length < 3) {
     try {
-      const p = new URLSearchParams({ q, format: 'jsonv2', addressdetails: '1', namedetails: '1', limit: '8', countrycodes: 'vn', 'accept-language': 'vi' });
+      const p = new URLSearchParams({ q, format: 'jsonv2', addressdetails: '1', namedetails: '1', extratags: '1', limit: '8', countrycodes: 'vn', 'accept-language': 'vi' });
       const j = await fetchJSON(`${SOURCES.nominatim}/search?${p}`, { signal, timeout: 10000 });
       const more = j.map(nominatimToPlace);
       for (const m of more) if (!results.some(r => haversine(r.lngLat, m.lngLat) < 50)) results.push(m);

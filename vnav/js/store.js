@@ -62,7 +62,9 @@ export const store = {
 
   addHistory(place) {
     const id = placeId(place);
-    state.history = [place, ...state.history.filter(p => placeId(p) !== id)].slice(0, 30);
+    const prev = state.history.find(p => placeId(p) === id);
+    const item = { ...place, hits: (prev?.hits || 1) + (prev ? 1 : 0), at: Date.now() };
+    state.history = [item, ...state.history.filter(p => placeId(p) !== id)].slice(0, 30);
     save();
   },
   clearHistory() { state.history = []; save(); },
