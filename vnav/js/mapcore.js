@@ -136,7 +136,12 @@ export class MapCore {
       const c = this.map.getCenter();
       store.setView({ center: [c.lng, c.lat], zoom: this.map.getZoom(), bearing: this.map.getBearing(), pitch: this.map.getPitch() });
     });
-    this.ready = new Promise(res => this.map.once('load', res));
+    // Sẵn sàng khi bản đồ tải xong; nếu một nguồn ô bản đồ bị lỗi/chậm thì không chờ mãi
+    this.ready = new Promise(res => {
+      this.map.once('load', res);
+      this.map.once('style.load', () => setTimeout(res, 4000));
+      setTimeout(res, 12000);
+    });
     this.setMapType(this.mapType);
   }
 

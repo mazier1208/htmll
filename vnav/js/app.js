@@ -1,13 +1,13 @@
 // VNav – ứng dụng bản đồ & dẫn đường Việt Nam (PWA cho iPhone)
 
-import { CATEGORIES, SOURCES } from './config.js';
+import { CATEGORIES, SOURCES, APP_VERSION } from './config.js';
 import { $, $$, toast, debounce, fmtDist, fmtDur, fmtClock, fmtCoord, escapeHtml, haversine, bboxOf, fetchJSON, unlockAudio, projectOnLine, pointAlong } from './util.js';
 import { store, placeId } from './store.js';
 import { MapCore } from './mapcore.js';
 import { searchPlaces, reverseGeocode, searchNearby, resolvePlace, enrichPlace } from './search.js';
 import { parseOpeningHours, openingStatus, weekTable, plusCode, shortPlusCode } from './address.js';
 import { VEHICLES, routeSpeedFeatures } from './routing.js';
-import { fetchSignsInView, fetchSpeedLimitsInView } from './overpass.js';
+import { fetchSignsInView, fetchSpeedLimitsInView, overpass } from './overpass.js';
 import { Navigator, speak } from './navigation.js';
 import { findRoutes } from './router/engine.js';
 import { addReport, reportsAlong, flowTileUrl, trafficSummary } from './traffic.js';
@@ -58,9 +58,13 @@ function updatePuck(lngLat, heading, navStyle = false) {
 //  Định vị
 // ====================================================================
 let firstFix = true;
+let geoStarted = false;
 function startLocation() {
-  if (!navigator.geolocation) return;
+  if (!navigator.geolocation || geoStarted) return;
+  geoStarted = true;
   navigator.geolocation.watchPosition(p => {
+    app.geoDenied = false;
+    if (!app.myPos) document.dispatchEvent(new CustomEvent('vnav:firstfix'));
     app.myPos = [p.coords.longitude, p.coords.latitude];
     app.myAccuracy = p.coords.accuracy;
     if (p.coords.heading != null && !isNaN(p.coords.heading) && p.coords.speed > 1) app.myHeading = p.coords.heading;
@@ -73,7 +77,7 @@ function startLocation() {
     const me = app.dir.points.find(p => p?.me);
     if (me) me.lngLat = app.myPos;
   }, err => {
-    if (err.code === 1) console.info('Người dùng từ chối định vị');
+    if (err.code === 1) { app.geoDenied = true; document.dispatchEvent(new CustomEvent('vnav:geodenied')); }
   }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
 }
 
@@ -1391,17 +1395,19 @@ function openInstall() {
 function openAbout() {
   closeDrawer();
   openModal(`<div class="modal-head"><h3>Giới thiệu</h3><button class="ic" data-close>✕</button></div>
-    <div class="note" style="color:var(--fg)"><b>VNav</b> – bản đồ & dẫn đường cho Việt Nam, chạy trên trình duyệt và cài được lên iPhone.</div>
+    <div class="note" style="color:var(--fg)"><b>VNav</b> ${APP_VERSION} – bản đồ & dẫn đường cho Việt Nam, chạy trên trình duyệt và cài được lên iPhone.</div>
     <div class="note"><b>Nguồn dữ liệu (mở, miễn phí):</b><br>
       • Bản đồ: © OpenStreetMap contributors, OpenFreeMap (OpenMapTiles)<br>
       • Vệ tinh: Esri World Imagery<br>
       • Địa hình: OpenTopoMap, AWS Terrain Tiles (Mapzen)<br>
-      • Chỉ đường: OSRM (routing.openstreetmap.de – FOSSGIS)<br>
+      • Chỉ đường: thuật toán A* riêng của VNav trên dữ liệu OpenStreetMap; dự phòng OSRM (routing.openstreetmap.de – FOSSGIS)<br>
+      • Giao thông trực tiếp (tuỳ chọn): TomTom Traffic<br>
       • Tìm kiếm: Photon (Komoot), Nominatim<br>
       • Biển báo, camera, giới hạn tốc độ: OpenStreetMap qua Overpass API<br>
       • Thời tiết, độ cao: Open-Meteo<br><br>
       Bản đồ luôn thể hiện <b>quần đảo Hoàng Sa và Trường Sa thuộc chủ quyền Việt Nam</b>.<br><br>
-      Lưu ý: dữ liệu cộng đồng có thể chưa đầy đủ; không có dữ liệu tắc đường thời gian thực. Luôn quan sát và tuân thủ biển báo thực tế.</div>`);
+      Lưu ý: dữ liệu cộng đồng có thể chưa đầy đủ; tắc đường thời gian thực chỉ có khi nhập API key TomTom. Luôn quan sát và tuân thủ biển báo thực tế.<br><br>
+      <b>Quyền riêng tư:</b> VNav không có máy chủ riêng và không thu thập dữ liệu của bạn. Vị trí, lịch sử, địa điểm đã lưu chỉ nằm trên máy. Toạ độ chỉ được gửi tới các dịch vụ bản đồ ở trên khi cần tìm kiếm / chỉ đường.</div>`);
 }
 
 // ---- Drawer ----
@@ -1420,6 +1426,8 @@ const MENU = [
   ['🚸', 'Chú giải biển báo', openLegend],
   ['⚙️', 'Cài đặt', openSettings],
   ['📲', 'Cài lên iPhone', openInstall],
+  ['🩺', 'Kiểm tra dịch vụ & thiết bị', openDiagnostics],
+  ['👋', 'Xem lại hướng dẫn', () => { closeDrawer(); showOnboarding(); }],
   ['ℹ️', 'Giới thiệu & nguồn dữ liệu', openAbout]
 ];
 $('#drawerNav').innerHTML = MENU.map((m, i) => m ? `<button class="item" data-mi="${i}"><div class="ico">${m[0]}</div><div class="txt"><div class="t1">${m[1]}</div></div></button>` : '<hr>').join('');
@@ -1440,21 +1448,197 @@ function openFromHash() {
   core.ready.then(() => { map.jumpTo({ center: p.lngLat, zoom: 16 }); selectPlace(p, { fly: false }); });
 }
 
-update3DButton();
-startLocation();
-openFromHash();
-core.ready.then(() => { loadWeather(); });
-
-// Gợi ý cài đặt trên iPhone (chỉ hiện một lần)
-const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
-if (isIOS && !standalone && !localStorage.getItem('vnav.installHint')) {
-  localStorage.setItem('vnav.installHint', '1');
-  setTimeout(openInstall, 2500);
+// Phím tắt từ biểu tượng app (manifest shortcuts): ?go=home | work | drive
+function openFromShortcut() {
+  const go = new URLSearchParams(location.search).get('go');
+  if (!go) return;
+  history.replaceState(null, '', location.pathname + location.hash);
+  core.ready.then(() => setTimeout(() => {
+    if (go === 'home' || go === 'work') goPlace(go);
+    else if (go === 'drive') startDrive();
+  }, 600));
 }
 
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+
+update3DButton();
+openFromHash();
+openFromShortcut();
+core.ready.then(() => { loadWeather(); });
+
+if (!localStorage.getItem('vnav.onboarded')) showOnboarding();
+else {
+  startLocation();
+  // Gợi ý cài đặt trên iPhone (chỉ hiện một lần)
+  if (isIOS && !standalone && !localStorage.getItem('vnav.installHint')) {
+    localStorage.setItem('vnav.installHint', '1');
+    setTimeout(openInstall, 2500);
+  }
+}
+
+// ====================================================================
+//  Hướng dẫn lần đầu
+// ====================================================================
+function showOnboarding() {
+  const el = $('#onboard');
+  const slides = [
+    () => `<div class="ob-art"><img src="icons/icon-192.png" alt=""></div>
+      <h2>Chào mừng đến VNav</h2>
+      <p>Bản đồ và dẫn đường cho Việt Nam, dùng như Google Maps.</p>
+      <ul class="ob-list">
+        <li><span>🗺️</span><span><b>Bản đồ 2D / 3D</b><small>Vệ tinh, địa hình núi 3D, toà nhà 3D, Hoàng Sa – Trường Sa (Việt Nam)</small></span></li>
+        <li><span>🧭</span><span><b>Tự tìm đường trên máy</b><small>Ô tô, xe máy, xe đạp, đi bộ · Nhanh nhất / Ngắn nhất · tránh thu phí, phà</small></span></li>
+        <li><span>📷</span><span><b>Cảnh báo camera, biển báo, tốc độ</b><small>Đọc bằng giọng nói tiếng Việt khi đến gần</small></span></li>
+        <li><span>🚦</span><span><b>Thông báo tắc đường</b><small>Tô màu tuyến, cảnh báo phía trước, đề xuất đường tránh</small></span></li>
+      </ul>`,
+    () => `<div class="ob-art">📍</div>
+      <h2>Cho phép truy cập vị trí</h2>
+      <p>VNav cần vị trí để hiện bạn trên bản đồ, chỉ đường và cảnh báo camera. Vị trí chỉ dùng trên máy của bạn.</p>
+      <p><small>Khi iPhone hỏi, chọn <b>“Cho phép khi dùng ứng dụng”</b> và bật <b>Vị trí chính xác</b>.</small></p>
+      <div id="obGeo">${app.myPos ? '<div class="ob-ok">✓ Đã xác định được vị trí</div>' : ''}</div>`,
+    () => isIOS && !standalone
+      ? `<div class="ob-art">📲</div>
+        <h2>Cài VNav lên màn hình chính</h2>
+        <p>Để VNav chạy toàn màn hình như app thật:</p>
+        <ul class="ob-list">
+          <li><span>1</span><span>Bấm nút <b>Chia sẻ</b> ⬆︎ ở thanh dưới của Safari</span></li>
+          <li><span>2</span><span>Chọn <b>“Thêm vào MH chính”</b></span></li>
+          <li><span>3</span><span>Mở VNav từ biểu tượng trên màn hình chính</span></li>
+        </ul>`
+      : `<div class="ob-art">🎉</div>
+        <h2>Sẵn sàng!</h2>
+        <p>Chạm vào ô tìm kiếm để bắt đầu, hoặc chạm giữ trên bản đồ để chọn một điểm.</p>
+        <p><small>Mẹo: Menu ☰ › <b>Kiểm tra dịch vụ & thiết bị</b> để xem mọi chức năng có hoạt động trên máy bạn không.</small></p>`
+  ];
+  let i = 0;
+  const render = () => {
+    const last = i === slides.length - 1;
+    el.innerHTML = `<div class="ob-body">${slides[i]()}</div>
+      <div class="ob-dots">${slides.map((_, k) => `<i class="${k === i ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="ob-actions">
+        ${i === 1 && !app.myPos ? '<button class="pill primary" data-ob="geo">Cho phép vị trí</button><button class="ob-skip" data-ob="next">Để sau</button>'
+          : `<button class="pill primary" data-ob="${last ? 'done' : 'next'}">${last ? 'Bắt đầu dùng VNav' : 'Tiếp tục'}</button>${i === 0 ? '<button class="ob-skip" data-ob="done">Bỏ qua</button>' : ''}`}
+      </div>`;
+  };
+  const finish = () => {
+    localStorage.setItem('vnav.onboarded', '1');
+    localStorage.setItem('vnav.installHint', '1');
+    el.classList.add('hidden');
+    el.innerHTML = '';
+    startLocation();
+    document.removeEventListener('vnav:firstfix', onFix);
+    document.removeEventListener('vnav:geodenied', onDenied);
+  };
+  const onFix = () => { if (i === 1) { const g = document.getElementById('obGeo'); if (g) g.innerHTML = '<div class="ob-ok">✓ Đã xác định được vị trí</div>'; setTimeout(() => { if (i === 1) { i++; render(); } }, 900); } };
+  const onDenied = () => { const g = document.getElementById('obGeo'); if (g) g.innerHTML = '<p style="color:var(--danger)">Chưa được cấp quyền vị trí. Bật lại trong Cài đặt › Quyền riêng tư › Dịch vụ định vị › Safari (hoặc VNav).</p>'; };
+  document.addEventListener('vnav:firstfix', onFix);
+  document.addEventListener('vnav:geodenied', onDenied);
+  el.onclick = e => {
+    const b = e.target.closest('[data-ob]');
+    if (!b) return;
+    const a = b.dataset.ob;
+    if (a === 'geo') { startLocation(); b.textContent = 'Đang chờ iPhone hỏi quyền…'; b.disabled = true; if (app.geoDenied) onDenied(); return; }
+    if (a === 'next') { i++; render(); }
+    if (a === 'done') finish();
+  };
+  render();
+  el.classList.remove('hidden');
+}
+
+// ====================================================================
+//  Mất mạng / có bản cập nhật
+// ====================================================================
+function updateNet() { $('#netBar').classList.toggle('hidden', navigator.onLine); }
+window.addEventListener('online', () => { updateNet(); toast('Đã có mạng trở lại'); loadViewData(); });
+window.addEventListener('offline', updateNet);
+updateNet();
+
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    reg.addEventListener('updatefound', () => {
+      const nw = reg.installing;
+      nw?.addEventListener('statechange', () => { if (nw.state === 'activated' && hadController) showUpdateBar(); });
+    });
+    // Kiểm tra bản mới khi mở lại app và mỗi giờ
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    setInterval(() => reg.update().catch(() => {}), 3600 * 1000);
+  }).catch(() => {});
+}
+function showUpdateBar() {
+  if (app.mode === 'nav') { setTimeout(showUpdateBar, 60000); return; } // không làm phiền khi đang dẫn đường
+  $('#updateBar').classList.remove('hidden');
+}
+$('#btnUpdate').addEventListener('click', () => location.reload());
+
+// ====================================================================
+//  Kiểm tra dịch vụ & thiết bị (chạy thật trên máy người dùng)
+// ====================================================================
+async function openDiagnostics() {
+  closeDrawer();
+  const c = app.myPos || [105.8522, 21.0285]; // mặc định Hồ Gươm
+  const near = [c[0] + 0.006, c[1] + 0.004];
+  const z = 12, n = 2 ** z;
+  const tx = Math.floor((c[0] + 180) / 360 * n);
+  const ty = Math.floor((1 - Math.log(Math.tan(c[1] * Math.PI / 180) + 1 / Math.cos(c[1] * Math.PI / 180)) / Math.PI) / 2 * n);
+  const tile = u => u.replace('{z}', z).replace('{x}', tx).replace('{y}', ty);
+  const reach = async u => { await fetch(u, { mode: 'no-cors', cache: 'no-store' }); return 'kết nối được'; };
+  const json = async (u, chk) => { const j = await fetchJSON(u, { timeout: 15000 }); if (chk && !chk(j)) throw new Error('dữ liệu trả về không đúng'); return null; };
+  const voices = () => (window.speechSynthesis?.getVoices() || []).filter(v => /^vi/i.test(v.lang));
+  const checks = [
+    ['🗺️', 'Bản đồ nền (OpenFreeMap)', () => json(SOURCES.styleStandard, j => j.layers?.length)],
+    ['🛰️', 'Ảnh vệ tinh (Esri)', () => reach(tile(SOURCES.satellite))],
+    ['⛰️', 'Bản đồ địa hình (OpenTopoMap)', () => reach(tile(SOURCES.topo[0]))],
+    ['🏔️', 'Độ cao cho 3D (AWS Terrain)', () => reach(tile(SOURCES.dem))],
+    ['🔎', 'Tìm kiếm (Photon)', () => json(`${SOURCES.photon}?q=${encodeURIComponent('Hồ Gươm')}&limit=1`, j => j.features)],
+    ['🏠', 'Địa chỉ (Nominatim)', () => json(`${SOURCES.nominatim}/reverse?format=jsonv2&lat=${c[1]}&lon=${c[0]}&accept-language=vi`, j => j.display_name || j.error)],
+    ['🛣️', 'Dữ liệu đường, camera (Overpass)', async () => { const j = await overpass(`[out:json][timeout:20];way(around:150,${c[1]},${c[0]})["highway"];out ids 5;`); return `${j.elements.length} đoạn đường quanh bạn`; }],
+    ['🧭', 'Tự tìm đường trên máy (A*)', async () => {
+      const r = (await findRoutes([c, near], 'car', { engine: 'vnav', traffic: false, reroute: true }))[0];
+      if (r.engine !== 'vnav') throw new Error('Đã phải dùng máy chủ: ' + (r.note || ''));
+      return `${fmtDist(r.distance)}, ${r.steps.length} bước · đồ thị ${r.graphSize.arcs.toLocaleString('vi-VN')} cạnh · ${r.computeMs} ms`;
+    }],
+    ['🖥️', 'Chỉ đường dự phòng (OSRM)', () => json(`${SOURCES.routing.car}/${c[0]},${c[1]};${near[0]},${near[1]}?overview=false`, j => j.code === 'Ok')],
+    ['🌤️', 'Thời tiết, độ cao (Open-Meteo)', () => json(`${SOURCES.weather}?latitude=${c[1]}&longitude=${c[0]}&current=temperature_2m`, j => j.current)],
+    ...(store.s.tomtomKey ? [['🚦', 'Giao thông trực tiếp (TomTom)', () => json(`https://api.tomtom.com/traffic/services/4/flowSegmentData/relative0/10/json?point=${c[1]},${c[0]}&unit=KMPH&key=${encodeURIComponent(store.s.tomtomKey)}`, j => j.flowSegmentData)]] : []),
+    ['📍', 'Định vị GPS', async () => {
+      if (app.geoDenied) throw new Error('Chưa cấp quyền: Cài đặt › Quyền riêng tư › Dịch vụ định vị');
+      if (!app.myPos) throw new Error('Chưa có vị trí – ra chỗ thoáng hoặc kiểm tra quyền vị trí');
+      return `sai số ~${Math.round(app.myAccuracy || 0)} m`;
+    }],
+    ['🗣️', 'Giọng đọc tiếng Việt', async () => {
+      if (!('speechSynthesis' in window)) throw new Error('Trình duyệt không hỗ trợ đọc');
+      const v = voices();
+      if (!v.length) throw new Error('Chưa có giọng tiếng Việt – Cài đặt › Trợ năng › Nội dung được đọc › Giọng nói › Tiếng Việt');
+      return v[0].name;
+    }],
+    ['📲', 'Chạy như app (màn hình chính)', async () => { if (!standalone) throw new Error('Đang mở trong trình duyệt – Chia sẻ › Thêm vào MH chính'); return 'đã cài'; }],
+    ['💾', 'Chạy ngoại tuyến (bộ nhớ đệm)', async () => { if (!navigator.serviceWorker?.controller) throw new Error('Chưa bật – mở lại app một lần nữa'); return 'đã bật'; }]
+  ];
+  openModal(`<div class="modal-head"><h3>Kiểm tra dịch vụ & thiết bị</h3><button class="ic" data-close>✕</button></div>
+    <div class="diag">${checks.map(([ico, name], i) => `<div class="diag-row" id="dg${i}"><span class="st">⏳</span><span class="nm">${ico} ${name}<small></small></span><span class="ms"></span></div>`).join('')}</div>
+    <div class="diag-sum" id="dgSum">Đang kiểm tra… (thử thật tới từng máy chủ từ điện thoại của bạn)</div>`);
+  let ok = 0, bad = [];
+  await Promise.all(checks.map(async ([, name, fn], i) => {
+    const t0 = performance.now();
+    let res, err;
+    try { res = await fn(); } catch (e) { err = e; }
+    const row = document.getElementById('dg' + i);
+    if (!row) return;
+    row.querySelector('.st').textContent = err ? '❌' : '✅';
+    const em = !err ? '' : err.name === 'AbortError' ? 'Quá thời gian chờ'
+      : /Failed to fetch|Load failed|NetworkError|network/i.test(err.message || '') ? 'Không kết nối được máy chủ'
+      : (err.message || 'Lỗi kết nối').replace(/Failed to fetch|Load failed/g, 'không kết nối được máy chủ');
+    row.querySelector('small').textContent = err ? em : (res || '');
+    row.querySelector('.ms').textContent = `${Math.round(performance.now() - t0)} ms`;
+    row.classList.toggle('bad', !!err);
+    if (err) bad.push(name); else ok++;
+  }));
+  const sum = document.getElementById('dgSum');
+  if (sum) sum.innerHTML = bad.length
+    ? `<b>${ok}/${checks.length} mục hoạt động.</b> Chưa được: ${bad.map(escapeHtml).join(', ')}.<br>Máy chủ miễn phí đôi khi quá tải – thử lại sau ít phút. Nếu “Dữ liệu đường” lỗi, app tự chuyển sang chỉ đường bằng máy chủ OSRM.`
+    : `<b>Tất cả ${checks.length} mục đều hoạt động tốt.</b> VNav ${APP_VERSION} sẵn sàng.`;
 }
 
 document.addEventListener('touchstart', unlockAudio, { once: true, passive: true });

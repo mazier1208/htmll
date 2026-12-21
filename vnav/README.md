@@ -20,6 +20,7 @@ Bạn thao tác giống Google Maps: chụm hai ngón tay để phóng to/thu nh
 | Tốc độ | Đồng hồ tốc độ, **biển giới hạn tốc độ của đoạn đường đang đi**, cảnh báo (âm thanh + giọng nói) khi vượt quá |
 | Lái xe tự do | Không cần đặt lộ trình: vẫn hiện tốc độ, giới hạn tốc độ, tên đường và cảnh báo camera phía trước |
 | Lớp biển báo | Hiển thị biển STOP, nhường đường, đèn tín hiệu, camera, biển tốc độ tối đa trên bản đồ |
+| Như app thật | Màn hình khởi động cho mọi đời iPhone, hướng dẫn lần đầu (xin quyền vị trí, cách cài), báo khi mất mạng, tự báo có bản cập nhật, phím tắt từ biểu tượng (Về nhà / Công ty / Lái xe – Android), **trang tự kiểm tra dịch vụ & thiết bị** |
 | Khác | Đo khoảng cách, chia sẻ vị trí, độ cao so với mực nước biển, thời tiết hiện tại, lưu đệm bản đồ đã xem để dùng khi sóng yếu |
 
 ## Cài lên iPhone
@@ -33,9 +34,13 @@ Bạn thao tác giống Google Maps: chụm hai ngón tay để phóng to/thu nh
 
 ### Đăng miễn phí bằng GitHub Pages
 
-1. Gộp (merge) nhánh này vào `main`.
-2. Vào **Settings → Pages** của kho → *Source*: **Deploy from a branch** → chọn `main`, thư mục `/ (root)` → **Save**.
-3. Sau ~1 phút, app nằm tại `https://mazier1208.github.io/htmll/vnav/`.
+1. Vào **Settings → Pages** của kho → *Source*: **Deploy from a branch**.
+2. Chọn nhánh `claude/bold-cray-a9qogu` (hoặc `main` sau khi gộp), thư mục `/ (root)` → **Save**.
+3. Sau 1–2 phút, app nằm tại **`https://mazier1208.github.io/htmll/vnav/`** (địa chỉ `…/htmll/` cũng tự chuyển vào app).
+4. Mở link bằng **Safari** trên iPhone → làm theo hướng dẫn lần đầu → Chia sẻ › **Thêm vào MH chính**.
+5. Vào Menu ☰ › **Kiểm tra dịch vụ & thiết bị** để xem từng dịch vụ (bản đồ, tìm kiếm, dữ liệu đường, tự tìm đường A*, GPS, giọng đọc…) có hoạt động trên máy bạn không.
+
+Khi có bản mới, app tự báo *"Đã có phiên bản VNav mới – Tải lại"*.
 
 ### Chạy thử trên máy tính
 

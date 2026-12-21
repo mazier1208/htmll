@@ -377,3 +377,42 @@ a.pill { text-decoration: none; }
 .seg { display: flex; background: var(--bg2); border-radius: 12px; padding: 3px; gap: 3px; margin: 6px 0 4px; }
 .seg button { flex: 1; padding: 9px 6px; border-radius: 10px; font-weight: 600; color: var(--fg2); }
 .seg button.on { background: var(--bg); color: var(--primary); box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+
+/* ---- Thanh hệ thống: mất mạng, cập nhật ---- */
+.sysbar { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(var(--sab) + 90px); z-index: 80; background: #323232; color: #fff;
+  border-radius: 12px; padding: 10px 14px; font-size: 14px; box-shadow: var(--shadow); display: flex; gap: 12px; align-items: center; max-width: calc(100% - 24px); }
+.sysbar.update button { color: #8ab4f8; font-weight: 700; font-size: 14px; }
+body.mode-nav .sysbar { bottom: calc(var(--sab) + 230px); }
+
+/* ---- Hướng dẫn lần đầu ---- */
+.onboard { position: absolute; inset: 0; z-index: 100; background: var(--bg); display: flex; flex-direction: column;
+  padding: calc(var(--sat) + 24px) 24px calc(var(--sab) + 20px); }
+.onboard .ob-body { flex: 1; display: flex; flex-direction: column; justify-content: flex-start; align-items: center; text-align: center; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-top: 6px; }
+.onboard .ob-body > :first-child { margin-top: auto; }
+.onboard .ob-body > :last-child { margin-bottom: auto; }
+.onboard .ob-art { font-size: 64px; margin-bottom: 12px; }
+.onboard .ob-art img { width: 96px; height: 96px; border-radius: 22px; box-shadow: var(--shadow); }
+.onboard h2 { margin: 6px 0 10px; font-size: 24px; }
+.onboard p { color: var(--fg2); margin: 0 0 8px; line-height: 1.45; max-width: 380px; }
+.onboard .ob-list { text-align: left; max-width: 360px; margin: 8px auto 0; padding: 0; list-style: none; }
+.onboard .ob-list li { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; line-height: 1.35; }
+.onboard .ob-list li span:first-child { font-size: 22px; width: 30px; text-align: center; flex: none; }
+.onboard .ob-list b { display: block; }
+.onboard .ob-list small { color: var(--fg2); }
+.onboard .ob-dots { display: flex; gap: 8px; justify-content: center; margin: 14px 0; }
+.onboard .ob-dots i { width: 8px; height: 8px; border-radius: 4px; background: var(--line); transition: width .2s; }
+.onboard .ob-dots i.on { width: 22px; background: var(--primary); }
+.onboard .ob-actions { display: flex; flex-direction: column; gap: 10px; }
+.onboard .ob-actions .pill { justify-content: center; padding: 14px; font-size: 16px; }
+.onboard .ob-skip { color: var(--fg2); font-size: 15px; padding: 8px; }
+.onboard .ob-ok { color: var(--green); font-weight: 600; margin-top: 10px; }
+
+/* ---- Kiểm tra dịch vụ ---- */
+.diag { padding: 0 16px; }
+.diag-row { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.diag-row .st { width: 26px; text-align: center; font-size: 18px; flex: none; }
+.diag-row .nm { flex: 1; }
+.diag-row .nm small { display: block; color: var(--fg2); font-size: 12px; word-break: break-word; }
+.diag-row .ms { color: var(--fg2); font-size: 13px; white-space: nowrap; }
+.diag-row.bad .nm small { color: var(--danger); }
+.diag-sum { margin: 12px 16px; padding: 12px; border-radius: 12px; background: var(--bg2); font-size: 14px; line-height: 1.45; }

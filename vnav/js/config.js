@@ -1,3 +1,5 @@
+export const APP_VERSION = '1.0.0';
+
 // Cấu hình nguồn dữ liệu bản đồ. Tất cả đều là dịch vụ mở/miễn phí, không cần API key.
 // Có thể thay bằng nguồn trả phí (Vietmap, Goong, MapTiler...) trong phần Cài đặt > "Style URL tùy chỉnh".
 
