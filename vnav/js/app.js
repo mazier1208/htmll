@@ -1,6 +1,8 @@
 // VNav – ứng dụng bản đồ & dẫn đường Việt Nam (PWA cho iPhone)
 
 import { CATEGORIES, SOURCES, APP_VERSION } from './config.js';
+import { svgIcon, catIcon, tint } from './uiicons.js';
+const PIN_ICO = tint('pin', '#5f6368'), STAR_ICO = tint('star', '#f29900'), CLOCK_ICO = tint('clock', '#5f6368');
 import { $, $$, toast, debounce, fmtDist, fmtDur, fmtClock, fmtCoord, escapeHtml, haversine, bboxOf, fetchJSON, unlockAudio, projectOnLine, pointAlong } from './util.js';
 import { store, placeId } from './store.js';
 import { MapCore } from './mapcore.js';
@@ -282,7 +284,7 @@ function setMode(m) {
 //  Danh mục (chips)
 // ====================================================================
 const chipsEl = $('#chips');
-chipsEl.innerHTML = CATEGORIES.map(c => `<button class="chip" data-cat="${c.id}">${c.icon} ${c.label}</button>`).join('');
+chipsEl.innerHTML = CATEGORIES.map(c => `<button class="chip" data-cat="${c.id}">${catIcon(c.id, 'sm')}${c.label}</button>`).join('');
 chipsEl.addEventListener('click', e => {
   const b = e.target.closest('[data-cat]');
   if (!b) return;
@@ -294,11 +296,11 @@ async function runCategory(cat, center) {
   center = center || [map.getCenter().lng, map.getCenter().lat];
   $$('.chip').forEach(c => c.classList.toggle('on', c.dataset.cat === cat.id));
   setMode('list');
-  sheet.open(`<div class="place-head"><h2>${cat.icon} ${cat.label} gần đây</h2></div><div class="spinner"></div>`, { peek: 300, onClose: clearList });
+  sheet.open(`<div class="place-head"><h2 class="h-ico">${catIcon(cat.id)}${cat.label} gần đây</h2></div><div class="spinner"></div>`, { peek: 300, onClose: clearList });
   try {
     const r = map.getZoom() > 15 ? 1500 : map.getZoom() > 13 ? 3000 : 6000;
     const items = await searchNearby(cat, center, r);
-    showList(`${cat.icon} ${cat.label} gần đây`, items, cat.icon);
+    showList(`${cat.label} gần đây`, items, catIcon(cat.id));
   } catch (e) {
     sheet.open(`<div class="place-head"><h2>${cat.label}</h2></div><div class="empty">Không tải được dữ liệu. Thử lại sau.</div>`, { peek: 200, onClose: clearList });
   }
@@ -311,7 +313,7 @@ function clearList() {
   if (app.mode === 'list') setMode('browse');
 }
 
-function showList(title, items, icon = '📍', fit = true) {
+function showList(title, items, icon = PIN_ICO, fit = true) {
   app.list = items; app.listTitle = title; app.listIcon = icon;
   core.setData('pois', { type: 'FeatureCollection', features: items.map((p, i) => ({ type: 'Feature', properties: { i, name: p.name }, geometry: { type: 'Point', coordinates: p.lngLat } })) });
   if (items.length && fit) {
@@ -374,7 +376,7 @@ const doSearch = debounce(async (q) => {
     if (qEl.value.trim() !== q) return;
     app.searchResults = res;
     $('#results').innerHTML = res.length
-      ? `<div class="section-title">Kết quả</div>` + res.map((p, i) => placeItem(p, '📍', `data-sr="${i}"`)).join('')
+      ? `<div class="section-title">Kết quả</div>` + res.map((p, i) => placeItem(p, PIN_ICO, `data-sr="${i}"`)).join('')
       : `<div class="empty">Không tìm thấy “${escapeHtml(q)}”.<br>Thử nhập địa chỉ đầy đủ hơn, ví dụ: “35 Tràng Tiền, Hoàn Kiếm, Hà Nội”.</div>`;
   } catch (e) {
     if (e.name !== 'AbortError') $('#results').innerHTML = '<div class="empty">Lỗi kết nối khi tìm kiếm.</div>';
@@ -401,9 +403,9 @@ function renderQuick() {
     btns.push(`<button class="qbtn" data-q="me">📍 Vị trí của bạn</button>`);
     btns.push(`<button class="qbtn" data-q="map">🗺️ Chọn trên bản đồ</button>`);
   }
-  btns.push(`<button class="qbtn" data-q="home">🏠 ${h ? 'Nhà' : 'Đặt Nhà'}</button>`);
-  btns.push(`<button class="qbtn" data-q="work">💼 ${w ? 'Công ty' : 'Đặt Công ty'}</button>`);
-  if (!app.pick) CATEGORIES.slice(0, 6).forEach(c => btns.push(`<button class="qbtn" data-q="cat:${c.id}">${c.icon} ${c.label}</button>`));
+  btns.push(`<button class="qbtn" data-q="home">${tint('home', '#1a73e8', 'sm')}${h ? 'Nhà' : 'Đặt Nhà'}</button>`);
+  btns.push(`<button class="qbtn" data-q="work">${tint('work', '#8e44ad', 'sm')}${w ? 'Công ty' : 'Đặt Công ty'}</button>`);
+  if (!app.pick) CATEGORIES.slice(0, 6).forEach(c => btns.push(`<button class="qbtn" data-q="cat:${c.id}">${catIcon(c.id, 'sm')}${c.label}</button>`));
   $('#quickPlaces').innerHTML = btns.join('');
 }
 $('#quickPlaces').addEventListener('click', e => {
@@ -429,8 +431,8 @@ function renderRecent() {
   const saved = store.places.saved.slice(0, 5);
   const hist = store.history.slice(0, 15);
   let html = '';
-  if (saved.length) html += `<div class="section-title">Đã lưu</div>` + saved.map((p, i) => placeItem(p, '⭐', `data-sv="${i}"`)).join('');
-  if (hist.length) html += `<div class="section-title">Gần đây <button id="btnClearHist">Xoá</button></div>` + hist.map((p, i) => placeItem(p, '🕘', `data-hi="${i}"`)).join('');
+  if (saved.length) html += `<div class="section-title">Đã lưu</div>` + saved.map((p, i) => placeItem(p, STAR_ICO, `data-sv="${i}"`)).join('');
+  if (hist.length) html += `<div class="section-title">Gần đây <button id="btnClearHist">Xoá</button></div>` + hist.map((p, i) => placeItem(p, CLOCK_ICO, `data-hi="${i}"`)).join('');
   if (!html) html = `<div class="empty">Nhập tên địa điểm, địa chỉ hoặc toạ độ (vd: 21.0285, 105.8542)</div>`;
   $('#results').innerHTML = html;
 }
@@ -605,7 +607,7 @@ async function placeAction(act, p, btn) {
 
 function openNearbyPicker(center) {
   sheet.open(`<div class="place-head"><h2>Tìm quanh đây</h2></div>` +
-    CATEGORIES.map(c => `<button class="item" data-nc="${c.id}"><div class="ico">${c.icon}</div><div class="txt"><div class="t1">${c.label}</div></div></button>`).join(''), { peek: 360 });
+    CATEGORIES.map(c => `<button class="item" data-nc="${c.id}"><div class="ico bare">${catIcon(c.id)}</div><div class="txt"><div class="t1">${c.label}</div></div></button>`).join(''), { peek: 360 });
   sheet.body.onclick = e => {
     const b = e.target.closest('[data-nc]');
     if (b) runCategory(CATEGORIES.find(c => c.id === b.dataset.nc), center);
@@ -1468,12 +1470,12 @@ function openSaved() {
   closeDrawer();
   const sv = store.places.saved;
   if (!sv.length) { toast('Chưa có địa điểm đã lưu'); return; }
-  showList('⭐ Địa điểm đã lưu', sv.map(p => ({ ...p, distance: app.myPos ? haversine(app.myPos, p.lngLat) : undefined })), '⭐');
+  showList('Địa điểm đã lưu', sv.map(p => ({ ...p, distance: app.myPos ? haversine(app.myPos, p.lngLat) : undefined })), STAR_ICO);
 }
 function openHistory() {
   closeDrawer();
   if (!store.history.length) { toast('Chưa có lịch sử'); return; }
-  showList('🕘 Gần đây', store.history, '🕘');
+  showList('Gần đây', store.history, CLOCK_ICO);
 }
 function goPlace(k) {
   closeDrawer();
@@ -1537,26 +1539,6 @@ function openHelp() {
 }
 
 // ---- Drawer ----
-const ICONS = {
-  home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
-  work: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2M3 13h18"/>',
-  star: '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  route: '<circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h8a3.5 3.5 0 000-7H8a3.5 3.5 0 010-7h8"/>',
-  car: '<path d="M3 17v-4l2.2-5.2A2 2 0 017 6.5h10a2 2 0 011.8 1.3L21 13v4z"/><path d="M3 13h18"/><circle cx="7.5" cy="17" r="1.8"/><circle cx="16.5" cy="17" r="1.8"/>',
-  ruler: '<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>',
-  layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
-  sign: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/>',
-  share: '<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 13v7h14v-7"/>',
-  sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
-  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 015 0c0 1.7-2.5 2-2.5 4M12 17v.01"/>',
-  pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0114 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
-  pulse: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
-  phone: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M12 7v7M9 11l3 3 3-3"/>',
-  replay: '<path d="M4 12a8 8 0 108-8 8 8 0 00-6 2.7"/><path d="M4 4v4h4"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/>'
-};
-const svgIcon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n]}</svg>`;
 function menuRow(k, ic, col, t, sub) {
   return `<button class="mrow" data-mi="${k}"><span class="mic" style="--c:${col}">${svgIcon(ic)}</span><span class="mtx"><b>${t}</b>${sub ? `<small>${sub}</small>` : ''}</span><span class="chev">›</span></button>`;
 }

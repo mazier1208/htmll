@@ -135,6 +135,18 @@ export function handleMissingImage(map, id) {
   const m = /^limit-(\d+)$/.exec(id);
   if (m && !map.hasImage(id)) map.addImage(id, speedLimitImage(m[1]), { pixelRatio: 2 });
   if (FACADES[id] && !map.hasImage(id)) map.addImage(id, facadeImage(id), { pixelRatio: 2 });
+  const r = /^road_(\d+)$/.exec(id);
+  if (r && !map.hasImage(id)) map.addImage(id, shieldImage(+r[1]), { pixelRatio: 2 });
+}
+
+// Biển số đường (QL1A, CT01…) khi bộ ký hiệu của bản đồ nền không có: ô trắng viền xám bo góc
+function shieldImage(n) {
+  const k = 2, w = Math.round((9 + Math.max(1, Math.min(n, 8)) * 6.6) * k), h = 17 * k;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffffff'; g.strokeStyle = '#8a9097'; g.lineWidth = 1.2 * k;
+  g.beginPath(); g.roundRect(k, k, w - 2 * k, h - 2 * k, 3.5 * k); g.fill(); g.stroke();
+  return g.getImageData(0, 0, w, h);
 }
 
 // ---- Mặt tiền toà nhà 3D (vân lặp lại trên tường: mỗi ô = 1 tầng × 1 gian) ----

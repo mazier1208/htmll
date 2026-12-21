@@ -73,6 +73,100 @@ function buildingLayers(type) {
   ];
 }
 
+// ---------------------------------------------------------------------
+//  Chữ trên bản đồ dễ đọc hơn: bỏ chữ nghiêng (khó đọc dấu tiếng Việt),
+//  chữ to hơn, viền chữ dày hơn, bớt địa điểm nhỏ khi chưa phóng to.
+// ---------------------------------------------------------------------
+const ROAD_NAME_SIZE = ['interpolate', ['linear'], ['zoom'], 13, 12, 16, 13.5, 18, 15.5];
+const POI_SIZE = ['interpolate', ['linear'], ['zoom'], 15, 12.5, 18, 14];
+// Mức zoom bắt đầu hiện các nhóm địa điểm (theo hạng): nhóm nhỏ chỉ hiện khi phóng to hẳn
+const POI_MINZOOM = { poi_r1: 15, poi_r7: 16, poi_r20: 18 };
+function tuneLabels(style, type) {
+  const light = type === 'standard';
+  for (const l of style.layers) {
+    if (l.type !== 'symbol' || !l.layout) continue;
+    const sl = l['source-layer'], lay = l.layout, paint = (l.paint ||= {});
+    const italic = JSON.stringify(lay['text-font'] || '').includes('Italic');
+    const isWater = sl === 'water_name' || sl === 'waterway';
+    if (italic && !isWater) lay['text-font'] = FONT;
+    if (sl === 'poi') {
+      if (lay['text-field']) {
+        lay['text-size'] = POI_SIZE;
+        lay['text-max-width'] = 8;
+        paint['text-halo-width'] = 1.6;
+        if (light && l.id !== 'poi_transit') paint['text-color'] = '#4e5258';
+      }
+      if (POI_MINZOOM[l.id]) l.minzoom = POI_MINZOOM[l.id];
+    }
+    if (sl === 'transportation_name' && lay['text-field'] && !lay['icon-image']) {
+      lay['text-size'] = ROAD_NAME_SIZE;
+      paint['text-halo-width'] = 1.6;
+      if (light) paint['text-color'] = l.id.includes('major') ? '#3c4043' : '#5f6368';
+    }
+    if (sl === 'place' && light && JSON.stringify(l.filter || '').match(/suburb|quarter|neighbourhood/)) paint['text-color'] = '#5f6368';
+  }
+}
+
+// ---------------------------------------------------------------------
+//  Vệ tinh kiểu "hybrid": ảnh là chính, chỉ phủ vài nét đường mảnh và nhãn
+//  cần thiết. Ẩn toàn bộ nét đường gốc (viền trắng, đường mòn, đường nội bộ,
+//  mũi tên một chiều…) vì trên ảnh chúng thành một lưới trắng rối mắt.
+// ---------------------------------------------------------------------
+const LINE_ONLY = ['match', ['geometry-type'], ['LineString', 'MultiLineString'], true, false];
+const NOT_TUNNEL = ['!=', ['get', 'brunnel'], 'tunnel'];
+const roadCls = list => ['all', LINE_ONLY, NOT_TUNNEL, ['match', ['get', 'class'], list, true, false]];
+function hybridRoadLayers() {
+  const L = (id, cls, minzoom, color, opacity, width) => ({
+    id, type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', minzoom, filter: roadCls(cls),
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': color, 'line-opacity': opacity, 'line-width': width }
+  });
+  return [
+    L('sat-road-service', ['service'], 16.5, '#ffffff', 0.22, ['interpolate', ['exponential', 1.5], ['zoom'], 16.5, 0.5, 18, 1.6, 20, 4]),
+    L('sat-road-minor', ['minor'], 14, '#ffffff',
+      ['interpolate', ['linear'], ['zoom'], 14, 0.12, 15.5, 0.3, 18, 0.45],
+      ['interpolate', ['exponential', 1.5], ['zoom'], 14, 0.4, 16, 1.1, 18, 3, 20, 7]),
+    L('sat-road-mid', ['secondary', 'tertiary'], 10, '#ffffff',
+      ['interpolate', ['linear'], ['zoom'], 10, 0.3, 14, 0.5, 17, 0.6],
+      ['interpolate', ['exponential', 1.5], ['zoom'], 10, 0.5, 13, 0.9, 15, 1.8, 18, 5, 20, 10]),
+    L('sat-road-major', ['motorway', 'trunk', 'primary'], 5, '#ffd36a',
+      ['interpolate', ['linear'], ['zoom'], 5, 0.5, 10, 0.75, 16, 0.8],
+      ['interpolate', ['exponential', 1.5], ['zoom'], 5, 0.4, 10, 0.9, 13, 1.6, 15, 2.6, 18, 6.5, 20, 13])
+  ];
+}
+function satelliteHybrid(style) {
+  style.sources.satellite = { type: 'raster', tiles: [SOURCES.satellite], tileSize: 256, maxzoom: 19, attribution: SOURCES.satelliteAttribution };
+  const hide = l => { l.layout = { ...(l.layout || {}), visibility: 'none' }; };
+  for (const l of style.layers) {
+    const sl = l['source-layer'];
+    if (l.type === 'fill' || l.type === 'raster' || l.type === 'hillshade') { hide(l); continue; }
+    if (l.type === 'line') { if (!(sl === 'boundary' && /_2$|disputed/.test(l.id))) hide(l); continue; }
+    if (l.type !== 'symbol') continue;
+    const lay = l.layout || {}, paint = (l.paint ||= {});
+    // Bớt chữ: không mũi tên một chiều, không tên đường mòn, địa điểm nhỏ
+    if (sl === 'transportation' || /path|oneway|one_way/.test(l.id)) { hide(l); continue; }
+    if (sl === 'poi' && l.id !== 'poi_transit') { if (l.id === 'poi_r1') l.minzoom = 16; else { hide(l); continue; } }
+    if (sl === 'transportation_name' && lay['icon-image']) {
+      // Biển số đường: chỉ giữ cho cao tốc / quốc lộ lớn, giữ màu gốc của biển
+      l.filter = ['all', l.filter || true, ['match', ['get', 'class'], ['motorway', 'trunk'], true, false]];
+      continue;
+    }
+    if (sl === 'transportation_name' && /minor/.test(l.id)) l.minzoom = 16;
+    if (!lay['text-field']) continue;
+    const water = sl === 'water_name' || sl === 'waterway';
+    paint['text-color'] = water ? '#bfe0ff' : '#ffffff';
+    paint['text-halo-color'] = 'rgba(0,0,0,0.78)';
+    paint['text-halo-width'] = 1.6;
+    paint['text-halo-blur'] = 0.4;
+  }
+  const bgIdx = style.layers.findIndex(l => l.type === 'background');
+  if (bgIdx >= 0) style.layers[bgIdx].paint = { 'background-color': '#28302a' };
+  style.layers.splice(bgIdx + 1, 0, { id: 'satellite', type: 'raster', source: 'satellite', paint: { 'raster-fade-duration': 150 } });
+  // Chèn ngay trước lớp chữ đầu tiên: lộ trình chỉ đường (thêm sau, cũng trước lớp này) sẽ nằm trên các nét đường
+  const symIdx = style.layers.findIndex(l => l.type === 'symbol');
+  style.layers.splice(symIdx < 0 ? style.layers.length : symIdx, 0, ...hybridRoadLayers());
+}
+
 async function buildStyle(type) {
   const custom = store.s.customStyle?.trim();
   if (custom && type === 'standard') {
@@ -106,22 +200,8 @@ async function buildStyle(type) {
   const symIdx = style.layers.findIndex(l => l.id === sym);
   if (style.sources?.openmaptiles) style.layers.splice(symIdx < 0 ? style.layers.length : symIdx, 0, ...buildingLayers(type));
 
-  if (type === 'satellite') {
-    style.sources.satellite = { type: 'raster', tiles: [SOURCES.satellite], tileSize: 256, maxzoom: 19, attribution: SOURCES.satelliteAttribution };
-    const bgIdx = style.layers.findIndex(l => l.type === 'background');
-    style.layers.splice(bgIdx + 1, 0, { id: 'satellite', type: 'raster', source: 'satellite' });
-    for (const l of style.layers) {
-      if (l.type === 'fill' || (l.type === 'line' && l['source-layer'] !== 'transportation' && l['source-layer'] !== 'boundary')) {
-        l.layout = { ...(l.layout || {}), visibility: 'none' };
-      }
-      if (l.type === 'line' && l['source-layer'] === 'transportation') {
-        l.paint = { ...(l.paint || {}), 'line-opacity': 0.55 };
-      }
-      if (l.type === 'symbol') {
-        l.paint = { ...(l.paint || {}), 'text-color': '#ffffff', 'text-halo-color': 'rgba(0,0,0,0.85)', 'text-halo-width': 1.4 };
-      }
-    }
-  }
+  tuneLabels(style, type);
+  if (type === 'satellite') satelliteHybrid(style);
   return { style, hasOmt: true };
 }
 
@@ -143,10 +223,19 @@ export class MapCore {
       cancelPendingTileRequestsWhileZooming: true
     });
     this.map.touchZoomRotate.enableRotation();
-    this.map.addControl(new maplibregl.AttributionControl({
-      compact: true,
-      customAttribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> · OpenFreeMap · ' + SOURCES.demAttribution
-    }), 'bottom-left');
+    this.map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: SOURCES.demAttribution }), 'bottom-left');
+    // Nguồn dữ liệu thu gọn thành nút (i) – bấm để xem, không che bản đồ
+    // (MapLibre tự mở rộng hộp mỗi khi nội dung nguồn thay đổi; chỉ mở khi người dùng bấm)
+    const attrib = this.map.getContainer().querySelector('.maplibregl-ctrl-attrib');
+    if (attrib) {
+      let userOpened = false;
+      attrib.addEventListener('pointerdown', () => { userOpened = true; }, true);
+      attrib.addEventListener('keydown', () => { userOpened = true; }, true);
+      new MutationObserver(() => {
+        if (!userOpened && attrib.classList.contains('maplibregl-compact-show')) attrib.classList.remove('maplibregl-compact-show');
+      }).observe(attrib, { attributes: true, attributeFilter: ['class'] });
+      this.map.on('dragstart', () => { userOpened = false; });
+    }
     this.map.addControl(new maplibregl.ScaleControl({ unit: 'metric', maxWidth: 90 }), 'bottom-left');
 
     this.map.on('styleimagemissing', e => handleMissingImage(this.map, e.id));

@@ -470,3 +470,14 @@ body.mode-nav .sysbar { bottom: calc(var(--sab) + 230px); }
 .diag-row .ms { color: var(--fg2); font-size: 13px; white-space: nowrap; }
 .diag-row.bad .nm small { color: var(--danger); }
 .diag-sum { margin: 12px 16px; padding: 12px; border-radius: 12px; background: var(--bg2); font-size: 14px; line-height: 1.45; }
+/* Biểu tượng danh mục (SVG) */
+.cico { --c: #5f6368; width: 32px; height: 32px; border-radius: 50%; display: inline-grid; place-items: center; flex: none;
+  color: var(--c); background: color-mix(in srgb, var(--c) 15%, transparent); }
+.cico svg { width: 18px; height: 18px; }
+.cico.sm { width: 24px; height: 24px; margin-left: -6px; }
+.cico.sm svg { width: 15px; height: 15px; }
+.item .ico.bare { background: none; }
+.item .ico .cico { width: 36px; height: 36px; }
+.h-ico { display: flex; align-items: center; gap: 10px; }
+.chip { font-weight: 500; }
+.qbtn { display: inline-flex; align-items: center; gap: 6px; }

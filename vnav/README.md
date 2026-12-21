@@ -9,6 +9,8 @@ Bạn thao tác giống Google Maps: chụm hai ngón tay để phóng to/thu nh
 |---|---|
 | Bản đồ | Bản đồ vector chi tiết toàn Việt Nam (OpenStreetMap), tên địa danh tiếng Việt, **4 kiểu: Mặc định / Vệ tinh / Địa hình / Ban đêm** |
 | 2D / 3D | Nút 2D↔3D, **toà nhà 3D có mặt tiền, cửa sổ và mái** (nhà phố, chung cư, cao ốc kính; ánh đèn ban đêm), **địa hình 3D** (núi nổi khối theo độ cao thật), đổ bóng địa hình, la bàn, chế độ xoay theo hướng điện thoại |
+| Vệ tinh gọn (hybrid) | Ảnh vệ tinh là chính: chỉ vẽ nét mảnh cho đường chính (vàng) và đường phố (trắng mờ), ngõ nhỏ hiện dần khi phóng to; ẩn đường mòn, viền đường, mũi tên một chiều và địa điểm nhỏ để không rối mắt |
+| Dễ đọc | Nhãn bản đồ chữ đứng (không nghiêng) cho dễ đọc dấu tiếng Việt, cỡ chữ lớn hơn, viền chữ dày; biểu tượng danh mục và menu dạng nét thống nhất thay cho emoji; hộp nguồn dữ liệu thu gọn thành nút (i) |
 | Chủ quyền | Luôn hiển thị **Quần đảo Hoàng Sa (Việt Nam)**, **Quần đảo Trường Sa (Việt Nam)**, **Biển Đông** |
 | Tìm kiếm | Tìm địa điểm/địa chỉ/toạ độ, gợi ý khi gõ, tìm bằng giọng nói, lịch sử, địa điểm đã lưu, Nhà/Công ty |
 | Chi tiết địa điểm | Địa chỉ đầy đủ kiểu Việt Nam (số nhà, đường, phường/xã, quận/huyện, tỉnh/thành, mã bưu chính), **giờ mở cửa + trạng thái Đang mở/Đã đóng**, điện thoại (bấm để gọi), website, email, Facebook, tiện ích (Wi‑Fi, xe lăn, thanh toán, loại xăng, đầu sạc…), **ảnh và mô tả từ Wikipedia**, **Plus Code** (dùng được trên Google Maps), toạ độ, độ cao |
