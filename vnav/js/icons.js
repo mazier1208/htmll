@@ -134,6 +134,42 @@ export function speedLimitImage(value) {
 export function handleMissingImage(map, id) {
   const m = /^limit-(\d+)$/.exec(id);
   if (m && !map.hasImage(id)) map.addImage(id, speedLimitImage(m[1]), { pixelRatio: 2 });
+  if (FACADES[id] && !map.hasImage(id)) map.addImage(id, facadeImage(id), { pixelRatio: 2 });
+}
+
+// ---- Mặt tiền toà nhà 3D (vân lặp lại trên tường: mỗi ô = 1 tầng × 1 gian) ----
+// [màu tường, màu kính, kiểu]
+const FACADES = {
+  'facade-house': ['#efe4d2', '#6d8594', 'house'],     // nhà ống, nhà phố: tường kem, cửa sổ nhỏ
+  'facade-apt': ['#e6e9ec', '#86a9bf', 'apt'],         // chung cư, văn phòng thấp tầng: dải cửa sổ
+  'facade-tower': ['#5f87a8', '#a9c6dc', 'glass'],     // cao ốc kính
+  'facade-house-n': ['#2a303b', '#f3c46b', 'house'],   // ban đêm: cửa sổ sáng đèn
+  'facade-apt-n': ['#2c323d', '#f0cf86', 'apt'],
+  'facade-tower-n': ['#1f2d3d', '#7fb0de', 'glass']
+};
+function facadeImage(id) {
+  const [wall, win, kind] = FACADES[id];
+  const S = 32; // 16 px logic × pixelRatio 2 → 2 gian × 2 tầng
+  const c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d');
+  g.fillStyle = wall; g.fillRect(0, 0, S, S);
+  const night = id.endsWith('-n');
+  for (let r = 0; r < 2; r++) for (let k = 0; k < 2; k++) {
+    const x = k * 16, y = r * 16;
+    if (kind === 'glass') {
+      g.fillStyle = win; g.globalAlpha = 0.55; g.fillRect(x + 1, y + 1, 14, 13); g.globalAlpha = 1;
+      g.fillStyle = 'rgba(255,255,255,.18)'; g.fillRect(x + 1, y + 1, 14, 3);
+    } else if (kind === 'apt') {
+      g.fillStyle = 'rgba(0,0,0,.10)'; g.fillRect(x, y + 13, 16, 3);          // ban công / gờ tầng
+      g.fillStyle = night && (r + k) % 2 ? '#39404c' : win; g.fillRect(x + 2, y + 3, 12, 8);
+      g.fillStyle = 'rgba(255,255,255,.35)'; g.fillRect(x + 7, y + 3, 1, 8);  // khung cửa
+    } else {
+      g.fillStyle = 'rgba(0,0,0,.08)'; g.fillRect(x, y + 14, 16, 2);
+      g.fillStyle = night && (r * 2 + k) % 3 === 0 ? '#3a404b' : win; g.fillRect(x + 4, y + 4, 8, 7);
+      g.fillStyle = 'rgba(255,255,255,.45)'; g.fillRect(x + 4, y + 4, 8, 1); g.fillRect(x + 7, y + 4, 1, 7);
+    }
+  }
+  return g.getImageData(0, 0, S, S);
 }
 
 // Ảnh biển báo dạng data URL (dùng trong giao diện HTML)

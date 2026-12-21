@@ -30,23 +30,47 @@ function localizeLabels(style) {
   return style;
 }
 
+export { buildingLayers };
+
 function firstSymbolId(style) {
   const l = style.layers.find(l => l.type === 'symbol');
   return l ? l.id : undefined;
 }
 
-function buildingLayer() {
-  return {
-    id: 'vn-building-3d', type: 'fill-extrusion', source: 'openmaptiles', 'source-layer': 'building', minzoom: 14,
-    filter: ['!=', ['get', 'hide_3d'], true],
-    layout: { visibility: 'none' },
-    paint: {
-      'fill-extrusion-color': ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 6], 0, '#e2ddd5', 40, '#d4cec4', 120, '#c4bdb3'],
-      'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 14, 0, 15, ['coalesce', ['get', 'render_height'], 6]],
-      'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-      'fill-extrusion-opacity': 0.85
+// Toà nhà 3D: tường có cửa sổ theo loại nhà (nhà phố / chung cư / cao ốc kính) + mái riêng
+const H = ['coalesce', ['get', 'render_height'], 6];
+const BASE = ['coalesce', ['get', 'render_min_height'], 0];
+function buildingLayers(type) {
+  const n = type === 'night' ? '-n' : '';
+  const heightZ = ['interpolate', ['linear'], ['zoom'], 14, 0, 15, H];
+  // Mái nhà: màu ngói đỏ / xi măng / tôn thay đổi theo từng nhà cho tự nhiên
+  const roofHouse = ['match', ['%', ['to-number', ['id'], 0], 4], 0, '#b4614a', 1, '#a7a39c', 2, '#c7b393', '#8f9aa3'];
+  const roof = type === 'night' ? '#3b4250'
+    : ['step', H, roofHouse, 12, '#c9cdd0', 35, '#7f8d99'];
+  return [
+    {
+      id: 'vn-building-3d', type: 'fill-extrusion', source: 'openmaptiles', 'source-layer': 'building', minzoom: 14,
+      filter: ['!=', ['get', 'hide_3d'], true],
+      layout: { visibility: 'none' },
+      paint: {
+        'fill-extrusion-pattern': ['step', H, 'facade-house' + n, 12, 'facade-apt' + n, 35, 'facade-tower' + n],
+        'fill-extrusion-height': heightZ,
+        'fill-extrusion-base': BASE,
+        'fill-extrusion-opacity': 0.97
+      }
+    },
+    {
+      id: 'vn-building-roof', type: 'fill-extrusion', source: 'openmaptiles', 'source-layer': 'building', minzoom: 15,
+      filter: ['!=', ['get', 'hide_3d'], true],
+      layout: { visibility: 'none' },
+      paint: {
+        'fill-extrusion-color': roof,
+        'fill-extrusion-base': H,
+        'fill-extrusion-height': ['+', H, 0.4],
+        'fill-extrusion-opacity': 1
+      }
     }
-  };
+  ];
 }
 
 async function buildStyle(type) {
@@ -80,12 +104,7 @@ async function buildStyle(type) {
   style.layers = style.layers.filter(l => l.type !== 'fill-extrusion');
   const sym = firstSymbolId(style);
   const symIdx = style.layers.findIndex(l => l.id === sym);
-  style.layers.splice(symIdx < 0 ? style.layers.length : symIdx, 0, buildingLayer());
-
-  if (type === 'night') {
-    const b = style.layers.find(l => l.id === 'vn-building-3d');
-    b.paint['fill-extrusion-color'] = '#2b3340';
-  }
+  if (style.sources?.openmaptiles) style.layers.splice(symIdx < 0 ? style.layers.length : symIdx, 0, ...buildingLayers(type));
 
   if (type === 'satellite') {
     style.sources.satellite = { type: 'raster', tiles: [SOURCES.satellite], tileSize: 256, maxzoom: 19, attribution: SOURCES.satelliteAttribution };
@@ -202,7 +221,9 @@ export class MapCore {
       paint: { 'line-color': '#9aa4b1', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4.5, 16, 10] } }, before);
 
     // Toà nhà 3D bật/tắt
-    if (m.getLayer('vn-building-3d')) m.setLayoutProperty('vn-building-3d', 'visibility', this.is3D && store.s.buildings3d ? 'visible' : 'none');
+    for (const id of ['vn-building-3d', 'vn-building-roof']) if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', this.is3D && store.s.buildings3d ? 'visible' : 'none');
+    // Ánh sáng chếch từ phía nam như nắng thật để các mặt tường có sáng tối
+    try { m.setLight({ anchor: 'map', position: [1.3, 200, 40], color: '#ffffff', intensity: 0.42 }); } catch { /* bỏ qua */ }
 
     // Giới hạn tốc độ trên đường
     m.addLayer({ id: 'speedlimits', type: 'symbol', source: 'speedlimits', minzoom: 14,
@@ -249,6 +270,7 @@ export class MapCore {
     const vis = (id, on) => m.getLayer(id) && m.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
     vis('hillshade', s.hillshade && (this.mapType === 'terrain' || this.mapType === 'standard' || this.mapType === 'night'));
     vis('vn-building-3d', this.is3D && s.buildings3d);
+    vis('vn-building-roof', this.is3D && s.buildings3d);
     vis('signs', s.signs);
     vis('signs-cam', s.signs);
     vis('speedlimits', s.speedLimits);

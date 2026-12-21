@@ -272,9 +272,63 @@ body.dark .route-card.sel { background: #22314a; }
 .logo img { width: 44px; height: 44px; border-radius: 11px; }
 .logo b { font-size: 19px; display: block; }
 .logo small { color: var(--fg2); }
-.drawer nav .item { padding: 13px 20px; }
-.drawer nav .item .ico { background: none; width: 26px; height: 26px; }
-.drawer nav hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+.drawer-head { padding-bottom: 12px; }
+.geo-status { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 12px; padding: 9px 12px; border-radius: 10px; background: var(--bg2); font-size: 13px; color: var(--fg); text-align: left; }
+.geo-status .gdot { width: 9px; height: 9px; border-radius: 50%; background: #9aa0a6; flex: none; }
+.geo-status.ok .gdot { background: #34a853; box-shadow: 0 0 0 3px rgba(52,168,83,.25); }
+.geo-status.wait .gdot, .geo-status.weak .gdot { background: #f29900; animation: blink 1s infinite alternate; }
+.geo-status.denied, .geo-status.unsupported { background: rgba(217,48,37,.1); color: var(--danger); }
+.geo-status.denied .gdot, .geo-status.unsupported .gdot { background: var(--danger); }
+@keyframes blink { to { opacity: .3; } }
+.qtiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 14px 10px 6px; }
+.qtile, .mrow { color: var(--fg); }
+.qtile { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 2px; border-radius: 12px; min-width: 0; }
+.qtile:active, .mrow:active { background: var(--bg2); }
+.qtile b { font-size: 13px; font-weight: 600; }
+.qtile small { font-size: 11px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.qtile .mic { width: 46px; height: 46px; border-radius: 50%; }
+.mic { --c: #5f6368; width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; flex: none;
+  color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
+.mic svg { width: 21px; height: 21px; }
+.msec { padding: 16px 20px 4px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--fg2); }
+.mrow { display: flex; align-items: center; gap: 14px; width: 100%; padding: 9px 16px 9px 18px; text-align: left; }
+.mtx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.mtx b { font-size: 15px; font-weight: 500; }
+.mtx small { font-size: 12.5px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chev { color: var(--fg2); font-size: 20px; opacity: .6; }
+.dfoot { padding: 18px 20px 10px; font-size: 12px; color: var(--fg2); }
+.mlist { padding: 4px 0 8px; }
+/* Trợ giúp định vị, TomTom */
+.help-steps { margin: 6px 20px 10px 18px; padding-left: 18px; font-size: 14.5px; line-height: 1.5; }
+.help-steps li { margin: 6px 0; }
+.warn-box { margin: 6px 16px; padding: 10px 12px; border-radius: 10px; background: rgba(242,153,0,.14); font-size: 14px; }
+.geo-now { margin: 2px 16px 6px; padding: 10px 12px; border-radius: 10px; background: var(--bg2); font-size: 14px; }
+.geo-now.ok { background: rgba(52,168,83,.14); }
+.geo-now.denied { background: rgba(217,48,37,.12); color: var(--danger); }
+.row-btns { display: flex; gap: 10px; padding: 8px 20px 4px; }
+.row-btns .pill { flex: 1; justify-content: center; padding: 11px; font-size: 15px; }
+.pill.sm { padding: 5px 10px; font-size: 13px; margin-left: 6px; }
+.tt-card { margin: 0 16px; padding: 12px; border-radius: 12px; background: var(--bg2); }
+.tt-state { font-size: 13.5px; line-height: 1.45; margin-bottom: 10px; }
+.tt-state.ok { color: var(--green); }
+.tt-state.bad { color: var(--danger); }
+.tt-row { display: flex; gap: 8px; }
+.tt-row input { flex: 1; min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 15px; }
+.tt-guide { margin-top: 10px; font-size: 14px; }
+.tt-guide summary, details.adv > summary { cursor: pointer; font-weight: 600; color: var(--primary); padding: 4px 0; }
+.tt-guide .help-steps { margin: 6px 0 8px; }
+.tt-guide a { color: var(--primary); }
+details.adv { margin: 14px 0 0; }
+details.adv > summary { padding: 10px 20px; list-style: none; }
+details.adv > summary::after { content: ' ▾'; }
+details.adv[open] > summary::after { content: ' ▴'; }
+.muted { font-size: 12.5px; color: var(--fg2); }
+.sel-sm { width: auto !important; margin-left: auto; }
+/* Nút định vị: trạng thái */
+#btnLocate.waiting svg { animation: blink .8s infinite alternate; }
+#btnLocate { position: relative; }
+#btnLocate.denied { color: var(--danger); }
+#btnLocate.denied::after { content: '!'; position: absolute; top: 4px; right: 6px; width: 15px; height: 15px; border-radius: 50%; background: var(--danger); color: #fff; font: 700 11px/15px system-ui; text-align: center; }
 .scrim { position: absolute; inset: 0; background: rgba(0,0,0,.35); z-index: 55; opacity: 0; pointer-events: none; transition: opacity .25s; }
 .scrim.show { opacity: 1; pointer-events: auto; }
 

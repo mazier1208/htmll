@@ -31,6 +31,7 @@ const app = {
   measure: [],
   headingMode: false
 };
+window.vnav.app = app;
 
 // ====================================================================
 //  Điểm đánh dấu
@@ -58,27 +59,94 @@ function updatePuck(lngLat, heading, navStyle = false) {
 //  Định vị
 // ====================================================================
 let firstFix = true;
-let geoStarted = false;
-function startLocation() {
-  if (!navigator.geolocation || geoStarted) return;
-  geoStarted = true;
-  navigator.geolocation.watchPosition(p => {
-    app.geoDenied = false;
-    if (!app.myPos) document.dispatchEvent(new CustomEvent('vnav:firstfix'));
-    app.myPos = [p.coords.longitude, p.coords.latitude];
-    app.myAccuracy = p.coords.accuracy;
-    if (p.coords.heading != null && !isNaN(p.coords.heading) && p.coords.speed > 1) app.myHeading = p.coords.heading;
-    if (app.mode !== 'nav' && app.mode !== 'drive') updatePuck(app.myPos, app.myHeading);
-    if (firstFix) {
-      firstFix = false;
-      if (!store.lastView && !location.hash) map.jumpTo({ center: app.myPos, zoom: 15 });
-    }
-    // Cập nhật "Vị trí của bạn" trong bảng chỉ đường
-    const me = app.dir.points.find(p => p?.me);
-    if (me) me.lngLat = app.myPos;
-  }, err => {
-    if (err.code === 1) { app.geoDenied = true; document.dispatchEvent(new CustomEvent('vnav:geodenied')); }
-  }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+let geoWatch = null;
+app.userMovedMap = false;
+function onPosition(p) {
+  app.geoDenied = false;
+  app.geoError = null;
+  const first = !app.myPos;
+  app.myPos = [p.coords.longitude, p.coords.latitude];
+  app.myAccuracy = p.coords.accuracy;
+  if (p.coords.heading != null && !isNaN(p.coords.heading) && p.coords.speed > 1) app.myHeading = p.coords.heading;
+  if (app.mode !== 'nav' && app.mode !== 'drive') updatePuck(app.myPos, app.myHeading);
+  setGeoState('ok');
+  if (first) document.dispatchEvent(new CustomEvent('vnav:firstfix'));
+  if (firstFix) {
+    firstFix = false;
+    // Lần đầu có vị trí: đưa bản đồ về chỗ người dùng, trừ khi họ đang xem chỗ khác
+    const busy = app.userMovedMap || location.hash || new URLSearchParams(location.search).has('go') || app.mode !== 'browse';
+    if (!busy) map.flyTo({ center: app.myPos, zoom: Math.max(map.getZoom(), 16), duration: 1200 });
+  }
+  const me = app.dir.points.find(q => q?.me);
+  if (me) me.lngLat = app.myPos;
+}
+function onGeoError(err) {
+  app.geoError = err.code;
+  if (err.code === 1) {
+    app.geoDenied = true;
+    if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
+    geoWatch = null;
+    setGeoState('denied');
+    document.dispatchEvent(new CustomEvent('vnav:geodenied'));
+    return;
+  }
+  // 2 = không xác định được, 3 = quá thời gian: thử lại bằng định vị nhanh (Wi-Fi/mạng)
+  if (!app.myPos) {
+    setGeoState('weak');
+    navigator.geolocation.getCurrentPosition(onPosition, () => {}, { enableHighAccuracy: false, maximumAge: 600000, timeout: 20000 });
+  }
+}
+function startLocation(force = false) {
+  if (!navigator.geolocation) { setGeoState('unsupported'); return; }
+  if (geoWatch != null && !force) return;
+  if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
+  setGeoState(app.myPos ? 'ok' : 'wait');
+  geoWatch = navigator.geolocation.watchPosition(onPosition, onGeoError,
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 25000 });
+  // iOS đôi khi chỉ trả watch sau khi có 1 lần getCurrentPosition
+  navigator.geolocation.getCurrentPosition(onPosition, onGeoError, { enableHighAccuracy: false, maximumAge: 60000, timeout: 15000 });
+}
+/** Trạng thái định vị: hiện trên nút định vị và trong menu */
+function setGeoState(st) {
+  app.geoState = st;
+  const b = $('#btnLocate');
+  b.classList.toggle('denied', st === 'denied' || st === 'unsupported');
+  b.classList.toggle('waiting', st === 'wait' || st === 'weak');
+  const g = document.getElementById('geoStatus');
+  if (g) g.outerHTML = geoStatusHtml();
+}
+function geoStatusHtml() {
+  const st = app.geoState || 'off';
+  const txt = {
+    ok: `Đã định vị · sai số ~${Math.round(app.myAccuracy || 0)} m`, wait: 'Đang tìm vị trí…', weak: 'Tín hiệu yếu – đang thử lại…',
+    denied: 'Chưa cấp quyền vị trí – bấm để sửa', unsupported: 'Trình duyệt không hỗ trợ định vị', off: 'Định vị chưa bật – bấm để bật'
+  }[st];
+  return `<button id="geoStatus" class="geo-status ${st}" data-geo="1"><span class="gdot"></span>${txt}</button>`;
+}
+map.on('dragstart', e => { if (e.originalEvent) app.userMovedMap = true; });
+map.on('zoomstart', e => { if (e.originalEvent) app.userMovedMap = true; });
+
+/** Hướng dẫn sửa lỗi định vị trên iPhone */
+function openLocationHelp() {
+  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  const inApp = /FBAN|FBAV|Instagram|Zalo|Line\/|MicroMessenger/i.test(navigator.userAgent);
+  const insecure = !window.isSecureContext;
+  const stLabel = { ok: '✓ Đã có vị trí', wait: 'Đang chờ GPS…', weak: 'Tín hiệu yếu', denied: '✗ iPhone đang chặn vị trí', unsupported: 'Không hỗ trợ', off: 'Chưa bật' }[app.geoState || 'off'];
+  openModal(`<div class="modal-head"><h3>📍 Bật định vị</h3><button class="ic" data-close>✕</button></div>
+    <div class="geo-now ${app.geoState || 'off'}">Trạng thái: <b>${stLabel}</b></div>
+    ${insecure ? '<div class="warn-box">Trang đang mở bằng <b>http://</b>. iPhone chỉ cho định vị trên <b>https://</b> – hãy mở bằng địa chỉ https.</div>' : ''}
+    ${inApp ? '<div class="warn-box">Bạn đang mở trong Zalo/Facebook – các app này thường chặn vị trí. Bấm <b>⋯</b> › <b>Mở bằng Safari</b>.</div>' : ''}
+    <ol class="help-steps">
+      <li><b>Cài đặt</b> › <b>Quyền riêng tư &amp; Bảo mật</b> › <b>Dịch vụ định vị</b> → bật.</li>
+      <li>Cùng màn hình đó, kéo xuống <b>Trang web Safari</b> → chọn <b>Khi dùng ứng dụng</b>, bật <b>Vị trí chính xác</b>.</li>
+      <li>Quay lại Safari, bấm <b>aA</b> (hoặc biểu tượng ⋯) trên thanh địa chỉ › <b>Cài đặt trang web</b> › <b>Vị trí</b> → <b>Cho phép</b>.</li>
+      <li><b>Cài đặt</b> › <b>Safari</b> › <b>Vị trí</b> → chọn <b>Hỏi</b> hoặc <b>Cho phép</b> (không để <b>Từ chối</b>).</li>
+      ${standalone ? '<li>Đã lỡ bấm “Không cho phép” trong app ở màn hình chính: xoá biểu tượng VNav, mở lại bằng Safari, cho phép vị trí rồi thêm lại vào MH chính.</li>' : ''}
+      <li>Làm xong bấm <b>Thử lại</b>. Ở trong nhà GPS có thể mất 10–30 giây.</li>
+    </ol>
+    <div class="row-btns"><button class="pill primary" id="lhRetry">Thử lại</button><button class="pill" id="lhReload">Tải lại trang</button></div>`);
+  $('#lhRetry').onclick = () => { closeModal(); toast('Đang xác định vị trí…'); startLocation(true); };
+  $('#lhReload').onclick = () => location.reload();
 }
 
 function myPlace() {
@@ -106,12 +174,11 @@ async function enableCompass() {
 $('#btnLocate').addEventListener('click', async () => {
   unlockAudio();
   if (!app.myPos) {
-    toast('Đang xác định vị trí… Hãy cho phép truy cập vị trí.');
-    navigator.geolocation?.getCurrentPosition(p => {
-      app.myPos = [p.coords.longitude, p.coords.latitude];
-      updatePuck(app.myPos, null);
-      map.flyTo({ center: app.myPos, zoom: 16 });
-    }, () => toast('Không lấy được vị trí. Kiểm tra quyền Vị trí trong Cài đặt > Safari.'), { enableHighAccuracy: true, timeout: 15000 });
+    if (app.geoDenied || app.geoState === 'unsupported') { openLocationHelp(); return; }
+    app.userMovedMap = false; firstFix = true;
+    toast('Đang xác định vị trí…');
+    startLocation(true);
+    setTimeout(() => { if (!app.myPos && !app.geoDenied) toast('Chưa có tín hiệu – bấm giữ nút định vị để xem hướng dẫn'); }, 12000);
     return;
   }
   const centered = haversine([map.getCenter().lng, map.getCenter().lat], app.myPos) < 30;
@@ -1172,7 +1239,7 @@ core.onStyleReady = () => {
 
 // Lớp giao thông trực tiếp (ảnh raster của TomTom, nằm dưới tuyến đường)
 function applyTrafficLayer() {
-  if (!map.isStyleLoaded()) return;
+  if (!map.isStyleLoaded()) { map.once('idle', applyTrafficLayer); return; }
   const on = store.s.trafficLayer && store.s.tomtomKey;
   const has = !!map.getSource('traffic-flow');
   if (has) { map.removeLayer('traffic-flow'); map.removeSource('traffic-flow'); }
@@ -1307,56 +1374,94 @@ function openSettings() {
   closeDrawer();
   const s = store.s, prevStyle = s.customStyle;
   openModal(`<div class="modal-head"><h3>Cài đặt</h3><button class="ic" data-close>✕</button></div>
-    <div class="section-title">Dẫn đường</div>
+    <div class="section-title">Giọng nói & cảnh báo</div>
     <div class="toggles">
-      ${toggleRow('voice', '🔊', 'Hướng dẫn bằng giọng nói', 'Tiếng Việt', s.voice)}
-      <div class="trow"><span class="tico">⏩</span><span class="tl">Tốc độ đọc</span><input type="range" min="0.7" max="1.4" step="0.1" value="${s.voiceRate}" data-key="voiceRate"><output>${s.voiceRate}</output></div>
-      <div class="trow"><span class="tico">🗣️</span><span class="tl">Thử giọng nói</span><button class="pill" id="btnTestVoice">Nghe thử</button></div>
-      ${toggleRow('cameraWarn', '📷', 'Cảnh báo camera & nguy hiểm', 'Đọc cảnh báo khi đến gần', s.cameraWarn)}
-      <div class="trow"><span class="tico">⚠️</span><span class="tl">Cảnh báo khi vượt quá<small>km/h so với giới hạn</small></span><input type="range" min="0" max="15" step="1" value="${s.overspeedTolerance}" data-key="overspeedTolerance"><output>${s.overspeedTolerance}</output></div>
-      <div class="trow"><span class="tico">🎮</span><span class="tl">Tốc độ mô phỏng (km/h)</span><input type="range" min="10" max="120" step="5" value="${s.simSpeed}" data-key="simSpeed"><output>${s.simSpeed}</output></div>
+      ${toggleRow('voice', '🔊', 'Chỉ đường bằng giọng nói', 'Tiếng Việt', s.voice)}
+      <div class="trow"><span class="tico">⏩</span><span class="tl">Tốc độ đọc</span><input type="range" min="0.7" max="1.4" step="0.1" value="${s.voiceRate}" data-key="voiceRate"><output>${s.voiceRate}</output><button class="pill sm" id="btnTestVoice">Nghe</button></div>
+      ${toggleRow('cameraWarn', '📷', 'Cảnh báo camera & nguy hiểm', 'Đọc khi đến gần', s.cameraWarn)}
+      ${toggleRow('trafficVoice', '📢', 'Báo tắc đường phía trước', '', s.trafficVoice)}
+      <div class="trow"><span class="tico">⚠️</span><span class="tl">Báo quá tốc độ<small>khi vượt giới hạn N km/h</small></span><input type="range" min="0" max="15" step="1" value="${s.overspeedTolerance}" data-key="overspeedTolerance"><output>${s.overspeedTolerance}</output></div>
     </div>
-    <div class="section-title">Tìm đường & giao thông</div>
+    <div class="section-title">Tìm đường</div>
     <div class="toggles">
-      <div class="trow col"><span class="tl">Bộ tìm đường<small>VNav tự tính tuyến ngay trên điện thoại bằng thuật toán A* (tối đa ~60 km cho ô tô/xe máy, 15 km đi bộ); xa hơn tự chuyển sang máy chủ OSRM.</small></span>
-        <select data-key="routeEngine">
-          <option value="vnav" ${s.routeEngine !== 'osrm' ? 'selected' : ''}>VNav – tự tính trên máy (A*)</option>
-          <option value="osrm" ${s.routeEngine === 'osrm' ? 'selected' : ''}>Máy chủ OSRM</option>
+      <div class="trow"><span class="tico">🏁</span><span class="tl">Ưu tiên</span>
+        <select data-key="routePref" class="sel-sm">
+          <option value="fastest" ${s.routePref !== 'shortest' ? 'selected' : ''}>Nhanh nhất</option>
+          <option value="shortest" ${s.routePref === 'shortest' ? 'selected' : ''}>Ngắn nhất</option>
         </select></div>
-      <div class="trow col"><span class="tl">Ưu tiên tuyến</span>
-        <select data-key="routePref">
-          <option value="fastest" ${s.routePref !== 'shortest' ? 'selected' : ''}>Nhanh nhất (thời gian)</option>
-          <option value="shortest" ${s.routePref === 'shortest' ? 'selected' : ''}>Ngắn nhất (quãng đường)</option>
-        </select></div>
-      ${toggleRow('traffic', '🚦', 'Tính tắc đường khi tìm đường', 'Giờ cao điểm, báo cáo tắc, dữ liệu trực tiếp', s.traffic)}
-      ${toggleRow('trafficVoice', '📢', 'Thông báo tắc đường', 'Đọc cảnh báo khi sắp tới đoạn tắc', s.trafficVoice)}
-      <div class="trow col"><span class="tl">API key TomTom Traffic (tuỳ chọn)<small>Để có tốc độ xe thực tế theo thời gian thực và lớp màu giao thông trên bản đồ. Đăng ký miễn phí tại developer.tomtom.com. Không có key, VNav dùng dự báo theo giờ cao điểm + báo cáo tắc đường.</small></span>
-        <input type="text" data-key="tomtomKey" value="${escapeHtml(s.tomtomKey)}" placeholder="TomTom API key" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
-      <div class="trow"><span class="tico">🧹</span><span class="tl">Xoá các báo cáo tắc đường</span><button class="pill" id="btnClearJams">Xoá</button></div>
+      ${toggleRow('traffic', '🚦', 'Tính đến tắc đường', 'Giờ cao điểm + báo cáo tắc + dữ liệu trực tiếp', s.traffic)}
     </div>
-    <div class="section-title">Nguồn địa chỉ & tìm kiếm</div>
-    <div class="toggles">
-      <div class="trow col"><span class="tl">Nguồn dữ liệu địa chỉ<small>Mặc định dùng OpenStreetMap (miễn phí). Vietmap hoặc Goong có số nhà, ngõ/hẻm, phường/xã chi tiết hơn – cần API key của bạn (đăng ký tại trang nhà phát triển của họ).</small></span>
-        <select data-key="geocoder">
-          <option value="osm" ${s.geocoder === 'osm' ? 'selected' : ''}>OpenStreetMap (miễn phí)</option>
-          <option value="vietmap" ${s.geocoder === 'vietmap' ? 'selected' : ''}>Vietmap (cần API key)</option>
-          <option value="goong" ${s.geocoder === 'goong' ? 'selected' : ''}>Goong (cần API key)</option>
-        </select>
-        <input type="text" data-key="geoKey" value="${escapeHtml(s.geoKey)}" placeholder="API key" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="section-title">Giao thông trực tiếp (TomTom)</div>
+    <div class="tt-card">
+      <div class="tt-state" id="ttState">${s.tomtomKey ? 'Đã nhập key – bấm “Kiểm tra” để thử' : 'Chưa có key – VNav đang dùng <b>dự báo giờ cao điểm</b> và <b>báo cáo tắc</b>. Thêm key miễn phí để có tốc độ xe thực tế.'}</div>
+      <div class="tt-row"><input type="text" id="ttKey" data-key="tomtomKey" value="${escapeHtml(s.tomtomKey)}" placeholder="Dán API key TomTom vào đây" autocapitalize="off" autocorrect="off" spellcheck="false"><button class="pill primary" id="btnTestKey">Kiểm tra</button></div>
+      <details class="tt-guide" ${s.tomtomKey ? '' : 'open'}><summary>Cách lấy key miễn phí (2 phút)</summary>
+        <ol class="help-steps">
+          <li>Mở <a href="https://developer.tomtom.com/" target="_blank" rel="noopener">developer.tomtom.com</a> › <b>Register</b> – đăng ký bằng email.</li>
+          <li>Mở email xác nhận, đăng nhập lại.</li>
+          <li>Vào <b>Dashboard</b> › <b>API keys</b>: tài khoản mới đã có sẵn một key (hoặc bấm <b>Create key</b>, chọn đủ các API, trong đó có <b>Traffic API</b>).</li>
+          <li>Bấm biểu tượng copy cạnh key, quay lại đây, dán vào ô trên rồi bấm <b>Kiểm tra</b>.</li>
+        </ol>
+        <div class="muted">Gói miễn phí giới hạn số lượt gọi mỗi ngày, đủ cho dùng cá nhân. Key chỉ lưu trên máy bạn.</div>
+      </details>
+    </div>
+    <details class="adv"><summary>Nâng cao</summary>
+      <div class="toggles">
+        <div class="trow col"><span class="tl">Bộ tìm đường<small>VNav tự tính tuyến trên máy (A*, tới ~60 km cho ô tô/xe máy); xa hơn tự dùng máy chủ OSRM.</small></span>
+          <select data-key="routeEngine">
+            <option value="vnav" ${s.routeEngine !== 'osrm' ? 'selected' : ''}>VNav – tự tính trên máy</option>
+            <option value="osrm" ${s.routeEngine === 'osrm' ? 'selected' : ''}>Máy chủ OSRM</option>
+          </select></div>
+        <div class="trow col"><span class="tl">Nguồn địa chỉ<small>Vietmap/Goong có số nhà, ngõ/hẻm chi tiết hơn – cần API key của bạn.</small></span>
+          <select data-key="geocoder">
+            <option value="osm" ${s.geocoder === 'osm' ? 'selected' : ''}>OpenStreetMap (miễn phí)</option>
+            <option value="vietmap" ${s.geocoder === 'vietmap' ? 'selected' : ''}>Vietmap (cần key)</option>
+            <option value="goong" ${s.geocoder === 'goong' ? 'selected' : ''}>Goong (cần key)</option>
+          </select>
+          <input type="text" data-key="geoKey" value="${escapeHtml(s.geoKey)}" placeholder="API key địa chỉ" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+        <div class="trow col"><span class="tl">Style bản đồ tuỳ chỉnh<small>URL style MapLibre (Vietmap, MapTiler…). Để trống = mặc định.</small></span>
+          <input type="text" data-key="customStyle" value="${escapeHtml(s.customStyle)}" placeholder="https://…/style.json?key=…" autocapitalize="off" autocorrect="off"></div>
+        <div class="trow"><span class="tico">🎮</span><span class="tl">Tốc độ mô phỏng (km/h)</span><input type="range" min="10" max="120" step="5" value="${s.simSpeed}" data-key="simSpeed"><output>${s.simSpeed}</output></div>
+        <div class="trow"><span class="tico">🧹</span><span class="tl">Xoá báo cáo tắc đường</span><button class="pill" id="btnClearJams">Xoá</button></div>
+        <div class="trow"><span class="tico">🗑️</span><span class="tl">Xoá lịch sử tìm kiếm</span><button class="pill" id="btnClearH">Xoá</button></div>
+        <div class="trow"><span class="tico">♻️</span><span class="tl">Đặt lại toàn bộ<small>Xoá mọi dữ liệu trên máy</small></span><button class="pill danger" id="btnReset">Đặt lại</button></div>
       </div>
-    </div>
-    <div class="section-title">Nguồn bản đồ nâng cao</div>
-    <div class="toggles"><div class="trow col"><span class="tl">Style URL tùy chỉnh (MapLibre/Mapbox GL)<small>Ví dụ style của Vietmap, Goong, MapTiler… kèm API key của bạn. Để trống để dùng bản đồ mở mặc định.</small></span>
-      <input type="text" data-key="customStyle" value="${escapeHtml(s.customStyle)}" placeholder="https://…/style.json?apikey=…" autocapitalize="off" autocorrect="off"></div></div>
-    <div class="section-title">Dữ liệu</div>
-    <div class="toggles">
-      <div class="trow"><span class="tico">🗑️</span><span class="tl">Xoá lịch sử tìm kiếm</span><button class="pill" id="btnClearH">Xoá</button></div>
-      <div class="trow"><span class="tico">♻️</span><span class="tl">Khôi phục mặc định<small>Xoá toàn bộ dữ liệu trên máy</small></span><button class="pill danger" id="btnReset">Đặt lại</button></div>
-    </div>`, () => { if (store.s.customStyle !== prevStyle) core.setMapType(core.mapType); });
+    </details>`, () => { if (store.s.customStyle !== prevStyle) core.setMapType(core.mapType); });
   $('#btnTestVoice').onclick = () => speak('Sau 300 mét, rẽ phải vào phố Tràng Tiền. Phía trước có camera giám sát tốc độ.', { force: true, interrupt: true });
   $('#btnClearH').onclick = () => { store.clearHistory(); toast('Đã xoá lịch sử'); };
   $('#btnClearJams').onclick = () => { localStorage.removeItem('vnav.jams'); toast('Đã xoá báo cáo tắc đường'); };
   $('#btnReset').onclick = () => { if (confirm('Xoá toàn bộ dữ liệu và cài đặt?')) store.reset(); };
+  $('#btnTestKey').onclick = () => testTomTomKey($('#ttKey').value.trim());
+}
+
+/** Kiểm tra API key TomTom bằng một lượt gọi flowSegmentData tại tâm bản đồ */
+async function testTomTomKey(key) {
+  const st = $('#ttState');
+  if (!key) { st.className = 'tt-state bad'; st.innerHTML = 'Hãy dán key vào ô trước.'; return; }
+  store.set('tomtomKey', key);
+  st.className = 'tt-state'; st.textContent = 'Đang kiểm tra…';
+  const c = app.myPos || [map.getCenter().lng, map.getCenter().lat];
+  try {
+    const r = await fetch(`https://api.tomtom.com/traffic/services/4/flowSegmentData/relative0/10/json?point=${c[1]},${c[0]}&unit=KMPH&key=${encodeURIComponent(key)}`);
+    if (r.status === 401 || r.status === 403) {
+      st.className = 'tt-state bad';
+      st.innerHTML = '✗ Key không hợp lệ hoặc chưa được bật <b>Traffic API</b>. Kiểm tra lại trong Dashboard › API keys.';
+      return;
+    }
+    if (r.status === 429) { st.className = 'tt-state bad'; st.textContent = '✗ Key đã hết lượt gọi hôm nay – thử lại ngày mai.'; return; }
+    let msg = '✓ Key hoạt động.';
+    if (r.ok) {
+      const f = (await r.json()).flowSegmentData;
+      if (f) msg += ` Đoạn đường gần đây: ${Math.round(f.currentSpeed)}/${Math.round(f.freeFlowSpeed)} km/h.`;
+    } else if (r.status !== 400) throw new Error('HTTP ' + r.status);
+    st.className = 'tt-state ok';
+    st.innerHTML = msg + ' Đã bật lớp <b>Giao thông trực tiếp</b> trên bản đồ.';
+    store.set('trafficLayer', true);
+    applyTrafficLayer();
+  } catch {
+    st.className = 'tt-state bad';
+    st.textContent = '✗ Không kết nối được TomTom – kiểm tra mạng rồi thử lại.';
+  }
 }
 
 function openSaved() {
@@ -1410,29 +1515,94 @@ function openAbout() {
       <b>Quyền riêng tư:</b> VNav không có máy chủ riêng và không thu thập dữ liệu của bạn. Vị trí, lịch sử, địa điểm đã lưu chỉ nằm trên máy. Toạ độ chỉ được gửi tới các dịch vụ bản đồ ở trên khi cần tìm kiếm / chỉ đường.</div>`);
 }
 
+// ---- Trợ giúp ----
+function openHelp() {
+  closeDrawer();
+  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  const rows = [
+    ['loc', 'pin', '#d93025', 'Định vị không hoạt động?', 'Cách bật vị trí trên iPhone'],
+    ['diag', 'pulse', '#188038', 'Kiểm tra dịch vụ & thiết bị', 'Bản đồ, tìm đường, GPS, giọng nói…'],
+    ...(standalone ? [] : [['install', 'phone', '#1a73e8', 'Cài lên màn hình chính', 'Chạy toàn màn hình như app thật']]),
+    ['tour', 'replay', '#f29900', 'Xem lại hướng dẫn', ''],
+    ['about', 'info', '#5f6368', 'Giới thiệu & nguồn dữ liệu', `Phiên bản ${APP_VERSION}`]
+  ];
+  openModal(`<div class="modal-head"><h3>Trợ giúp</h3><button class="ic" data-close>✕</button></div>
+    <div class="mlist">${rows.map(([k, ic, col, t, sub]) => menuRow(k, ic, col, t, sub)).join('')}</div>`);
+  $('#modalCard').onclick = e => {
+    const k = e.target.closest('[data-mi]')?.dataset.mi;
+    if (!k) return;
+    closeModal();
+    ({ loc: openLocationHelp, diag: openDiagnostics, install: openInstall, tour: showOnboarding, about: openAbout })[k]();
+  };
+}
+
 // ---- Drawer ----
-const MENU = [
-  ['🏠', 'Nhà', () => goPlace('home')],
-  ['💼', 'Công ty', () => goPlace('work')],
-  ['⭐', 'Địa điểm đã lưu', openSaved],
-  ['🕘', 'Lịch sử', openHistory],
-  null,
-  ['🚗', 'Chế độ lái xe – cảnh báo camera', startDrive],
-  ['🧭', 'Chỉ đường', () => { closeDrawer(); openDirections(null); }],
-  ['📏', 'Đo khoảng cách', startMeasure],
-  ['📤', 'Chia sẻ vị trí của tôi', shareMyLocation],
-  null,
-  ['🗺️', 'Lớp bản đồ', () => { closeDrawer(); openLayers(); }],
-  ['🚸', 'Chú giải biển báo', openLegend],
-  ['⚙️', 'Cài đặt', openSettings],
-  ['📲', 'Cài lên iPhone', openInstall],
-  ['🩺', 'Kiểm tra dịch vụ & thiết bị', openDiagnostics],
-  ['👋', 'Xem lại hướng dẫn', () => { closeDrawer(); showOnboarding(); }],
-  ['ℹ️', 'Giới thiệu & nguồn dữ liệu', openAbout]
-];
-$('#drawerNav').innerHTML = MENU.map((m, i) => m ? `<button class="item" data-mi="${i}"><div class="ico">${m[0]}</div><div class="txt"><div class="t1">${m[1]}</div></div></button>` : '<hr>').join('');
-$('#drawerNav').addEventListener('click', e => { const b = e.target.closest('[data-mi]'); if (b) MENU[+b.dataset.mi][2](); });
-function openDrawer() { $('#drawer').classList.add('open'); $('#scrim').classList.add('show'); }
+const ICONS = {
+  home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
+  work: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2M3 13h18"/>',
+  star: '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  route: '<circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h8a3.5 3.5 0 000-7H8a3.5 3.5 0 010-7h8"/>',
+  car: '<path d="M3 17v-4l2.2-5.2A2 2 0 017 6.5h10a2 2 0 011.8 1.3L21 13v4z"/><path d="M3 13h18"/><circle cx="7.5" cy="17" r="1.8"/><circle cx="16.5" cy="17" r="1.8"/>',
+  ruler: '<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>',
+  layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  sign: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/>',
+  share: '<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 13v7h14v-7"/>',
+  sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 015 0c0 1.7-2.5 2-2.5 4M12 17v.01"/>',
+  pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0114 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+  pulse: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M12 7v7M9 11l3 3 3-3"/>',
+  replay: '<path d="M4 12a8 8 0 108-8 8 8 0 00-6 2.7"/><path d="M4 4v4h4"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/>'
+};
+const svgIcon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n]}</svg>`;
+function menuRow(k, ic, col, t, sub) {
+  return `<button class="mrow" data-mi="${k}"><span class="mic" style="--c:${col}">${svgIcon(ic)}</span><span class="mtx"><b>${t}</b>${sub ? `<small>${sub}</small>` : ''}</span><span class="chev">›</span></button>`;
+}
+const MENU = {
+  home: () => goPlace('home'), work: () => goPlace('work'), saved: openSaved, recent: openHistory,
+  dir: () => { closeDrawer(); openDirections(null); }, drive: startDrive, measure: startMeasure,
+  layers: () => { closeDrawer(); openLayers(); }, legend: openLegend, share: shareMyLocation,
+  settings: openSettings, help: openHelp
+};
+function renderDrawer() {
+  const pl = store.places;
+  const tile = (k, ic, col, t, sub) => `<button class="qtile" data-mi="${k}"><span class="mic" style="--c:${col}">${svgIcon(ic)}</span><b>${t}</b><small>${sub}</small></button>`;
+  $('#drawerNav').innerHTML = `
+    <div class="qtiles">
+      ${tile('home', 'home', '#1a73e8', 'Nhà', pl.home ? 'Chỉ đường' : 'Chưa đặt')}
+      ${tile('work', 'work', '#8e44ad', 'Công ty', pl.work ? 'Chỉ đường' : 'Chưa đặt')}
+      ${tile('saved', 'star', '#f29900', 'Đã lưu', pl.saved.length ? pl.saved.length + ' nơi' : 'Trống')}
+      ${tile('recent', 'clock', '#00897b', 'Gần đây', store.history.length ? store.history.length + ' mục' : 'Trống')}
+    </div>
+    <div class="msec">Đi đường</div>
+    ${menuRow('dir', 'route', '#1a73e8', 'Chỉ đường', 'Ô tô, xe máy, xe đạp, đi bộ')}
+    ${menuRow('drive', 'car', '#188038', 'Lái xe', 'Cảnh báo camera, tốc độ, biển báo')}
+    ${menuRow('measure', 'ruler', '#f29900', 'Đo khoảng cách', '')}
+    <div class="msec">Bản đồ</div>
+    ${menuRow('layers', 'layers', '#00897b', 'Kiểu bản đồ & 3D', 'Vệ tinh, địa hình, toà nhà, giao thông')}
+    ${menuRow('legend', 'sign', '#d93025', 'Biển báo & camera', 'Giải thích các ký hiệu')}
+    ${menuRow('share', 'share', '#8e44ad', 'Chia sẻ vị trí của tôi', '')}
+    <div class="msec">Ứng dụng</div>
+    ${menuRow('settings', 'sliders', '#5f6368', 'Cài đặt', 'Giọng nói, tìm đường, key TomTom')}
+    ${menuRow('help', 'help', '#5f6368', 'Trợ giúp', 'Định vị, kiểm tra dịch vụ, cài app')}
+    <div class="dfoot">VNav ${APP_VERSION} · Dữ liệu © OpenStreetMap</div>`;
+  const head = $('#drawerGeo');
+  if (head) head.innerHTML = geoStatusHtml();
+}
+$('#drawer').addEventListener('click', e => {
+  if (e.target.closest('[data-geo]')) {
+    closeDrawer();
+    if (app.myPos) { app.userMovedMap = false; map.flyTo({ center: app.myPos, zoom: Math.max(map.getZoom(), 16) }); }
+    else if (app.geoDenied || app.geoState === 'unsupported') openLocationHelp();
+    else { startLocation(true); openLocationHelp(); }
+    return;
+  }
+  const k = e.target.closest('[data-mi]')?.dataset.mi;
+  if (k && MENU[k]) MENU[k]();
+});
+function openDrawer() { renderDrawer(); $('#drawer').classList.add('open'); $('#scrim').classList.add('show'); }
 function closeDrawer() { $('#drawer').classList.remove('open'); $('#scrim').classList.remove('show'); }
 $('#btnMenu').addEventListener('click', openDrawer);
 $('#scrim').addEventListener('click', closeDrawer);
@@ -1444,6 +1614,7 @@ $('#btnDirections').addEventListener('click', () => openDirections(app.selected)
 function openFromHash() {
   const m = /#p=(-?[\d.]+),(-?[\d.]+)(?:,(.*))?/.exec(location.hash);
   if (!m) return;
+  app.userMovedMap = true;
   const p = { name: decodeURIComponent(m[3] || '') || 'Địa điểm được chia sẻ', lngLat: [+m[2], +m[1]], address: '' };
   core.ready.then(() => { map.jumpTo({ center: p.lngLat, zoom: 16 }); selectPlace(p, { fly: false }); });
 }
@@ -1452,6 +1623,7 @@ function openFromHash() {
 function openFromShortcut() {
   const go = new URLSearchParams(location.search).get('go');
   if (!go) return;
+  app.userMovedMap = true;
   history.replaceState(null, '', location.pathname + location.hash);
   core.ready.then(() => setTimeout(() => {
     if (go === 'home' || go === 'work') goPlace(go);
@@ -1603,8 +1775,9 @@ async function openDiagnostics() {
     ['🌤️', 'Thời tiết, độ cao (Open-Meteo)', () => json(`${SOURCES.weather}?latitude=${c[1]}&longitude=${c[0]}&current=temperature_2m`, j => j.current)],
     ...(store.s.tomtomKey ? [['🚦', 'Giao thông trực tiếp (TomTom)', () => json(`https://api.tomtom.com/traffic/services/4/flowSegmentData/relative0/10/json?point=${c[1]},${c[0]}&unit=KMPH&key=${encodeURIComponent(store.s.tomtomKey)}`, j => j.flowSegmentData)]] : []),
     ['📍', 'Định vị GPS', async () => {
-      if (app.geoDenied) throw new Error('Chưa cấp quyền: Cài đặt › Quyền riêng tư › Dịch vụ định vị');
-      if (!app.myPos) throw new Error('Chưa có vị trí – ra chỗ thoáng hoặc kiểm tra quyền vị trí');
+      if (!window.isSecureContext) throw new Error('Trang phải mở bằng https:// thì iPhone mới cho định vị');
+      if (app.geoDenied) throw new Error('iPhone đang chặn vị trí – Menu › Trợ giúp › Định vị không hoạt động?');
+      if (!app.myPos) throw new Error(app.geoError === 3 ? 'Quá thời gian chờ GPS – ra chỗ thoáng rồi thử lại' : app.geoError === 2 ? 'Không xác định được vị trí – bật Wi-Fi/GPS rồi thử lại' : 'Chưa có vị trí – bấm nút định vị để bật');
       return `sai số ~${Math.round(app.myAccuracy || 0)} m`;
     }],
     ['🗣️', 'Giọng đọc tiếng Việt', async () => {

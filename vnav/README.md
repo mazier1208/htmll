@@ -8,7 +8,7 @@ Bạn thao tác giống Google Maps: chụm hai ngón tay để phóng to/thu nh
 | Nhóm | Chức năng |
 |---|---|
 | Bản đồ | Bản đồ vector chi tiết toàn Việt Nam (OpenStreetMap), tên địa danh tiếng Việt, **4 kiểu: Mặc định / Vệ tinh / Địa hình / Ban đêm** |
-| 2D / 3D | Nút 2D↔3D, **toà nhà 3D**, **địa hình 3D** (núi nổi khối theo độ cao thật), đổ bóng địa hình, la bàn, chế độ xoay theo hướng điện thoại |
+| 2D / 3D | Nút 2D↔3D, **toà nhà 3D có mặt tiền, cửa sổ và mái** (nhà phố, chung cư, cao ốc kính; ánh đèn ban đêm), **địa hình 3D** (núi nổi khối theo độ cao thật), đổ bóng địa hình, la bàn, chế độ xoay theo hướng điện thoại |
 | Chủ quyền | Luôn hiển thị **Quần đảo Hoàng Sa (Việt Nam)**, **Quần đảo Trường Sa (Việt Nam)**, **Biển Đông** |
 | Tìm kiếm | Tìm địa điểm/địa chỉ/toạ độ, gợi ý khi gõ, tìm bằng giọng nói, lịch sử, địa điểm đã lưu, Nhà/Công ty |
 | Chi tiết địa điểm | Địa chỉ đầy đủ kiểu Việt Nam (số nhà, đường, phường/xã, quận/huyện, tỉnh/thành, mã bưu chính), **giờ mở cửa + trạng thái Đang mở/Đã đóng**, điện thoại (bấm để gọi), website, email, Facebook, tiện ích (Wi‑Fi, xe lăn, thanh toán, loại xăng, đầu sạc…), **ảnh và mô tả từ Wikipedia**, **Plus Code** (dùng được trên Google Maps), toạ độ, độ cao |
@@ -31,6 +31,19 @@ Bạn thao tác giống Google Maps: chụm hai ngón tay để phóng to/thu nh
 4. Mở **VNav** từ màn hình chính, cho phép **Vị trí** (nên bật “Vị trí chính xác”).
 
 > Định vị GPS, giọng nói và la bàn chỉ hoạt động qua HTTPS.
+
+### Định vị không hoạt động trên iPhone?
+
+Trong app: **Menu › Trợ giúp › Định vị không hoạt động?** (hoặc bấm nút định vị khi nó có dấu **!** đỏ). Các bước:
+
+1. **Cài đặt › Quyền riêng tư & Bảo mật › Dịch vụ định vị**: bật.
+2. Cùng màn hình đó › **Trang web Safari** → **Khi dùng ứng dụng** + bật **Vị trí chính xác**.
+3. Trong Safari: **aA** trên thanh địa chỉ › **Cài đặt trang web › Vị trí → Cho phép**.
+4. **Cài đặt › Safari › Vị trí**: không để **Từ chối**.
+5. Đã thêm vào MH chính mà lỡ bấm "Không cho phép": xoá biểu tượng, mở lại bằng Safari, cho phép, rồi thêm lại.
+6. Mở link trong Zalo/Facebook thì vị trí thường bị chặn → **Mở bằng Safari**.
+
+Thanh trạng thái trên đầu menu cho biết định vị đang ở trạng thái nào (đã định vị / đang tìm / bị chặn).
 
 ### Đăng miễn phí bằng GitHub Pages
 
@@ -79,7 +92,7 @@ Mã nguồn trong `js/router/`. Chạy trong Web Worker nên không làm giật 
 |---|---|---|
 | **Dự báo giờ cao điểm** | Không cần | Theo giờ VN (cao điểm sáng ~7:45, chiều ~17:35, nhẹ hơn cuối tuần). Áp dụng ở 10 đô thị lớn (Hà Nội, TP.HCM, Đà Nẵng, Hải Phòng, Cần Thơ…). Đường lớn bị ảnh hưởng nhiều hơn ngõ. Ô tô chịu ảnh hưởng nhiều hơn xe máy. |
 | **Báo cáo tắc đường** | Không cần | Nguồn: nút **Báo tắc** khi dẫn đường, hoặc app tự phát hiện khi xe gần như đứng yên trên 90 giây ở đoạn lẽ ra chạy trên 20 km/h. Báo cáo lưu trên máy và hết hạn sau 45 phút. |
-| **Trực tiếp – TomTom Traffic** | API key miễn phí | Nhập tại **Cài đặt → Tìm đường & giao thông**. App lấy tốc độ xe thực tế dọc tuyến rồi tính lại tuyến. Cũng bật được lớp màu giao thông trên bản đồ (Lớp bản đồ → Giao thông trực tiếp). |
+| **Trực tiếp – TomTom Traffic** | API key miễn phí | Nhập tại **Cài đặt → Giao thông trực tiếp (TomTom)**, bấm **Kiểm tra** để thử key (có hướng dẫn lấy key ngay trong app). App lấy tốc độ xe thực tế dọc tuyến rồi tính lại tuyến. Key hợp lệ thì app tự bật lớp màu giao thông trên bản đồ. |
 
 > Các app thương mại có dữ liệu tắc đường thời gian thực vì họ thu thập GPS từ hàng triệu người dùng. VNav không có nguồn đó. Không có key TomTom, app chỉ có dự báo và báo cáo trên chính máy của bạn, không biết được tắc đường thật đang xảy ra ở nơi khác.
 
