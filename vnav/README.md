@@ -59,6 +59,9 @@ Mã nguồn trong `js/router/`. Chạy trong Web Worker nên không làm giật 
    - Xử lý **biển cấm rẽ** (cấm rẽ trái, cấm quay đầu, chỉ được đi thẳng…).
    - Cộng thêm chi phí cho rẽ trái (VN đi bên phải nên rẽ trái phải chờ lâu hơn), quay đầu và **đèn tín hiệu**.
    - **Nhanh nhất**: tối thiểu thời gian, có tính tắc đường. **Ngắn nhất**: tối thiểu quãng đường.
+   - **Tránh trạm thu phí / tránh phà / tránh cao tốc**: mỗi lần đi vào đường thu phí, qua trạm thu phí, lên phà hay vào cao tốc bị cộng chi phí rất lớn (tương đương 1 giờ, hoặc 60 km với chế độ Ngắn nhất). Nhờ vậy app luôn chọn đường khác nếu có. Nếu không có đường khác (ví dụ ra đảo chỉ có phà), app vẫn chỉ đường và ghi rõ *"Không tránh được phà"*.
+   - **Phà**: lấy cả tuyến phà (`route=ferry`) trong OSM. Thời gian đi phà tính theo thẻ `duration` (nếu có), cộng ~10 phút chờ phà. Có lệnh *"Lên phà …"* và *"Rời phà, đi tiếp …"*.
+   - Xe máy, xe đạp, đi bộ không phải trả phí BOT nên không bị tính là đi đường thu phí.
 4. **Tuyến thay thế**: tăng chi phí các đoạn của tuyến đã tìm, rồi tìm lại. Chỉ giữ tuyến khác biệt đủ nhiều (trùng dưới 75 %) và không chậm quá 45 %.
 5. **Hướng dẫn rẽ tiếng Việt**:
    - Rẽ trái/phải, chếch, rẽ gắt.
@@ -101,7 +104,7 @@ Vào **Menu → Cài đặt → Style URL tùy chỉnh**, dán URL style (MapLib
 
 - **Không có dữ liệu tắc đường thời gian thực nếu không nhập key TomTom.** Khi đó thời gian đi là ước tính, dựa trên loại đường, giờ cao điểm và các báo cáo tắc trên máy bạn.
 - Bộ tìm đường trên máy phải tải dữ liệu đường mỗi lần tìm tuyến mới (vài trăm KB đến vài MB), nên lần đầu có thể mất vài giây. Server Overpass miễn phí đôi khi quá tải; khi đó app tự dùng OSRM.
-- Tuỳ chọn tránh trạm thu phí hoặc tránh phà, và tránh cao tốc với ô tô, hiện do máy chủ OSRM xử lý.
+- Dữ liệu thu phí lấy từ OpenStreetMap (thẻ `toll=yes` trên đường, `barrier=toll_booth` cho trạm). Nơi nào OSM chưa ghi thì app không biết đó là đường thu phí.
 - Camera, biển báo, giới hạn tốc độ lấy từ OpenStreetMap (cộng đồng đóng góp) nên **có thể thiếu** ở một số tuyến. Bạn có thể bổ sung trên openstreetmap.org.
 - Là web app nên khi tắt màn hình/chuyển sang app khác, iOS có thể tạm dừng GPS và giọng nói. Muốn chạy nền như app gốc cần đóng gói bằng Capacitor + Xcode (cần máy Mac và tài khoản Apple Developer).
 - Luôn quan sát và tuân thủ biển báo thực tế, hiệu lệnh của CSGT.

@@ -712,9 +712,14 @@ function renderRoutesSheet() {
   const cards = routes.map((x, i) => {
     const badges = [];
     if (i === 0) badges.push(`<span class="badge">${x.mode === 'shortest' ? 'Ngắn nhất' : 'Nhanh nhất'}</span>`);
-    if (x.flags.toll) badges.push('<span class="badge warn">Có trạm thu phí</span>');
-    if (x.flags.motorway) badges.push('<span class="badge">Đi cao tốc</span>');
-    if (x.flags.ferry) badges.push('<span class="badge warn">Có phà</span>');
+    const failed = x.avoidFailed || [];
+    const AV = { toll: 'trạm thu phí', ferry: 'phà', motorway: 'cao tốc' };
+    failed.forEach(k => badges.push(`<span class="badge jam">⚠ Không tránh được ${AV[k]} – không có đường khác</span>`));
+    if (x.flags.toll && !failed.includes('toll')) badges.push(`<span class="badge warn">Có thu phí${x.tollBooths ? ` (${x.tollBooths} trạm)` : ''}</span>`);
+    if (x.flags.motorway && !failed.includes('motorway')) badges.push('<span class="badge">Đi cao tốc</span>');
+    if (x.flags.ferry && !failed.includes('ferry')) badges.push('<span class="badge warn">⛴️ Có phà</span>');
+    if (x.excluded.includes('toll')) badges.push('<span class="badge ok">Tránh thu phí</span>');
+    if (x.excluded.includes('ferry')) badges.push('<span class="badge ok">Tránh phà</span>');
     if (x.excluded.includes('motorway')) badges.push('<span class="badge">Tránh cao tốc</span>');
     else if (x.vehicle === 'motorbike' && x.flags.motorway) badges.push('<span class="badge warn">⚠ Có đoạn cao tốc – xe máy không được đi</span>');
     const lim = [...new Set(x.maxspeed.filter(Boolean))];
@@ -781,8 +786,8 @@ function openRouteOptions() {
     <div class="toggles">
       ${toggleRow('traffic', '🚦', 'Tính tắc đường', 'Tránh đoạn đang tắc / giờ cao điểm', s.traffic)}
       ${toggleRow('avoidHighway', '🛣️', 'Tránh đường cao tốc', 'Xe máy luôn tự động tránh cao tốc', s.avoidHighway)}
-      ${toggleRow('avoidToll', '💵', 'Tránh trạm thu phí', '', s.avoidToll)}
-      ${toggleRow('avoidFerry', '⛴️', 'Tránh phà', '', s.avoidFerry)}
+      ${toggleRow('avoidToll', '💵', 'Tránh trạm thu phí', 'Đường BOT, cao tốc thu phí (xe máy không phải trả phí)', s.avoidToll)}
+      ${toggleRow('avoidFerry', '⛴️', 'Tránh phà', 'Đi đường bộ / cầu dù xa hơn', s.avoidFerry)}
     </div>
     <div class="note">“Ngắn nhất” chọn tuyến có tổng quãng đường nhỏ nhất. “Nhanh nhất” tính theo tốc độ từng loại đường, đèn tín hiệu, rẽ trái/quay đầu và tình trạng tắc đường.</div>`, () => computeRoutes());
   $('#prefSeg').onclick = e => {

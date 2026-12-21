@@ -31,6 +31,7 @@ function buildQuery(waypoints, vehicle) {
   const line = waypoints.map(p => `${p[1].toFixed(5)},${p[0].toFixed(5)}`).join(',');
   const R = Math.round(Math.min(15000, Math.max(1200, total * 0.3)));
   let corridor;
+  const ferry = `way["route"="ferry"](around:${R},${line});`;
   if (vehicle === 'foot') corridor = `way["highway"](around:${R},${line});`;
   else if (vehicle === 'bike') corridor = `way["highway"~"^(${MID}|cycleway|path|track|service)$"](around:${R},${line});`;
   else if (total <= 7000) corridor = `way["highway"~"^(${MID}|service)$"](around:${R},${line});`;
@@ -40,8 +41,53 @@ function buildQuery(waypoints, vehicle) {
   const near = waypoints.map(p => `way["highway"](around:${rd},${p[1].toFixed(5)},${p[0].toFixed(5)});`).join('');
   return {
     total,
-    q: `[out:json][timeout:90][maxsize:268435456];(${corridor}${near})->.w;.w out body geom qt;node(w.w)["highway"="traffic_signals"];out skel qt;rel(bw.w)["type"="restriction"];out body qt;`
+    q: `[out:json][timeout:90][maxsize:268435456];(${corridor}${ferry}${near})->.w;.w out body geom qt;node(w.w)[~"^(highway|barrier)$"~"^(traffic_signals|toll_booth)$"];out body qt;rel(bw.w)["type"="restriction"];out body qt;`
   };
+}
+
+// ------------------------------------------------------------------
+//  Phà, đường thu phí
+// ------------------------------------------------------------------
+const NOPE = new Set(['no', 'private']);
+function ferryAccess(t, vehicle) {
+  if (vehicle === 'foot') return !NOPE.has(t.foot);
+  if (vehicle === 'bike') return !NOPE.has(t.bicycle);
+  if (NOPE.has(t.motor_vehicle)) return false;
+  if (vehicle === 'motorbike') return !NOPE.has(t.motorcycle);
+  return !NOPE.has(t.motorcar);
+}
+// Thời gian đi phà: theo thẻ duration nếu có, không thì ~12 km/h
+function parseDuration(v) {
+  if (!v) return null;
+  let m = /^(\d+):(\d{1,2})(?::(\d{1,2}))?$/.exec(v);
+  if (m) return (+m[1]) * 3600 + (+m[2]) * 60 + (+(m[3] || 0));
+  m = /^P(?:T)?(?:(\d+)H)?(?:(\d+)M)?$/i.exec(v);
+  if (m && (m[1] || m[2])) return (+(m[1] || 0)) * 3600 + (+(m[2] || 0)) * 60;
+  if (/^\d+$/.test(v)) return +v * 60; // số phút
+  return null;
+}
+function ferryInfo(el, t) {
+  let len = 0;
+  for (let k = 1; k < el.geometry.length; k++) {
+    const a = el.geometry[k - 1], b = el.geometry[k];
+    if (a && b) len += dist(a.lon, a.lat, b.lon, b.lat);
+  }
+  const dur = parseDuration(t.duration);
+  const speed = dur && len ? Math.min(40, Math.max(3, (len / dur) * 3.6)) : 12;
+  return { speed };
+}
+const FERRY_WAIT = 600; // chờ phà + lên/xuống phà ~10 phút
+// Đường thu phí theo phương tiện. Ở VN xe máy, xe đạp, người đi bộ không phải trả phí BOT.
+function wayToll(t, vehicle) {
+  if (vehicle === 'foot' || vehicle === 'bike') return false;
+  if (vehicle === 'motorbike') return t['toll:motorcycle'] === 'yes';
+  if (t['toll:motorcar'] === 'no') return false;
+  return t.toll === 'yes' || t['toll:motorcar'] === 'yes';
+}
+function boothCharges(t, vehicle) {
+  if (vehicle === 'foot' || vehicle === 'bike') return false;
+  if (vehicle === 'motorbike') return t['toll:motorcycle'] === 'yes' || t['fee:motorcycle'] === 'yes';
+  return t['toll:motorcar'] !== 'no' && t.fee !== 'no';
 }
 
 // ------------------------------------------------------------------
@@ -58,25 +104,32 @@ class Graph {
       if (i === undefined) { i = lon.length; idx.set(id, i); lon.push(g.lon); lat.push(g.lat); }
       return i;
     };
-    const signals = new Set();
+    const signals = new Set(), booths = new Set();
     const restr = [];
     const ways = [];
     const aFrom = [], aTo = [], aWay = [], aLen = [], aTime = [];
     const nodeWays = [];
 
     for (const el of json.elements) {
-      if (el.type === 'node') { signals.add(el.id); continue; }
+      if (el.type === 'node') {
+        const nt = el.tags || {};
+        if (nt.barrier === 'toll_booth') { if (boothCharges(nt, vehicle)) booths.add(el.id); }
+        else signals.add(el.id); // đèn tín hiệu (cũng nhận dữ liệu cũ không có thẻ)
+        continue;
+      }
       if (el.type === 'relation') { restr.push(el); continue; }
       if (el.type !== 'way' || !el.geometry || !el.nodes) continue;
       const t = el.tags || {};
-      if (!P.access(t)) continue;
-      const speed = P.speed(t);
-      const ow = P.oneway(t);
+      const isFerry = t.route === 'ferry' && !t.highway;
+      if (isFerry ? !ferryAccess(t, vehicle) : !P.access(t)) continue;
+      const fl = isFerry ? ferryInfo(el, t) : null;
+      const speed = isFerry ? fl.speed : P.speed(t);
+      const ow = isFerry ? 0 : P.oneway(t);
       const w = ways.length;
       ways.push({
-        id: el.id, name: t['name:vi'] || t.name || '', ref: t.ref || '', hw: t.highway,
+        id: el.id, name: t['name:vi'] || t.name || '', ref: t.ref || '', hw: isFerry ? 'ferry' : t.highway,
         round: t.junction === 'roundabout' || t.junction === 'circular',
-        maxspeed: parseSpeed(t.maxspeed) || null, toll: t.toll === 'yes' || t.barrier === 'toll_booth', speed
+        maxspeed: parseSpeed(t.maxspeed) || null, toll: wayToll(t, vehicle), ferry: isFerry, speed
       });
       let prev = -1;
       for (let k = 0; k < el.nodes.length; k++) {
@@ -113,6 +166,14 @@ class Graph {
     this.nodeDeg = Int32Array.from({ length: N }, (_, i) => nodeWays[i] || 0);
     this.signal = new Uint8Array(N);
     for (const id of signals) { const i = idx.get(id); if (i !== undefined) this.signal[i] = 1; }
+    this.booth = new Uint8Array(N);
+    for (const id of booths) { const i = idx.get(id); if (i !== undefined) this.booth[i] = 1; }
+    // Thuộc tính từng cạnh để tránh: 1 = đường thu phí, 2 = phà, 4 = cao tốc
+    this.kind = new Uint8Array(A);
+    for (let a = 0; a < A; a++) {
+      const wy = ways[this.way[a]];
+      this.kind[a] = (wy.toll ? 1 : 0) | (wy.ferry ? 2 : 0) | (/^motorway/.test(wy.hw || '') ? 4 : 0);
+    }
     // Cấm rẽ: from-way, via-node, to-way
     const wayIdx = new Map(ways.map((w, i) => [w.id, i]));
     this.restrict = new Map();
@@ -143,6 +204,7 @@ class Graph {
     for (let a = 0; a < A; a++) {
       const f = this.from[a], t = this.to[a];
       if (a > 0 && this.from[a - 1] === t && this.to[a - 1] === f) continue; // cặp hai chiều: chỉ cần một
+      if (ways[this.way[a]].ferry) continue; // không đặt điểm đi/đến xuống giữa sông
       const x0 = Math.floor(Math.min(lon[f], lon[t]) / this.cell), x1 = Math.floor(Math.max(lon[f], lon[t]) / this.cell);
       const y0 = Math.floor(Math.min(lat[f], lat[t]) / this.cell), y1 = Math.floor(Math.max(lat[f], lat[t]) / this.cell);
       for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
@@ -186,7 +248,8 @@ class Graph {
           const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
           const tt = l2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
           const d = Math.hypot(ax + dx * tt, ay + dy * tt);
-          if (!best || d < best.d) best = { a, t: tt, d };
+          // Điểm nằm đúng giao lộ (cách đều nhiều đường): ưu tiên đường thường hơn đường thu phí/phà/cao tốc
+          if (!best || d < best.d - 0.5 || (d <= best.d + 0.5 && !this.kind[a] && this.kind[best.a])) best = { a, t: tt, d };
         }
       }
     }
@@ -251,7 +314,21 @@ function transCost(G, a, b, mode, P) {
     else if (ang > 45) c += P.turnPenalty.right;
   }
   if (G.to[b] === G.from[a]) c += P.turnPenalty.uturn;
+  if ((G.kind[b] & 2) && !(G.kind[a] & 2)) c += FERRY_WAIT;
   return c;
+}
+
+// Chi phí "né tránh" (chỉ dùng để chọn tuyến, không cộng vào thời gian đi thật).
+// Là chi phí mềm: nếu không có cách nào khác (ví dụ ra đảo chỉ có phà) vẫn tìm được đường và báo cho người dùng.
+const AVOID_COST = { fastest: 3600, shortest: 60000 };
+function avoidCost(G, a, b, mode, avoid, ka = G.kind[a]) {
+  if (!avoid) return 0;
+  const kb = G.kind[b];
+  let c = 0;
+  if (avoid & 1) { if ((kb & 1) && !(ka & 1)) c++; if (G.booth[G.to[a]]) c++; }
+  if ((avoid & 2) && (kb & 2) && !(ka & 2)) c++;
+  if ((avoid & 4) && (kb & 4) && !(ka & 4)) c++;
+  return c * AVOID_COST[mode];
 }
 
 function allowed(G, a, b) {
@@ -268,7 +345,7 @@ function allowed(G, a, b) {
   return true;
 }
 
-function astar(G, s, e, mode, penalty, vehicle) {
+function astar(G, s, e, mode, penalty, vehicle, avoid = 0) {
   const P = PROFILES[vehicle];
   const A = G.from.length;
   const g = new Float64Array(A).fill(Infinity);
@@ -281,10 +358,13 @@ function astar(G, s, e, mode, penalty, vehicle) {
 
   // Điểm xuất phát nằm giữa cạnh s.a (tỉ lệ s.t)
   const starts = [[s.a, 1 - s.t], [s.rev, s.t]];
+  // Cạnh xuất phát dài 0 m (điểm đi nằm đúng giao lộ) không tính là "đang ở trên" đường thu phí/phà
+  const zeroStart = new Set();
   for (const [a, frac] of starts) {
     if (a < 0) continue;
     const c = arcCost(G, a, mode, penalty) * frac;
     g[a] = c; parent[a] = -1;
+    if (frac < 0.001) zeroStart.add(a);
     heap.push(c + h(G.to[a]), a);
   }
   // Đích nằm giữa cạnh e.a
@@ -311,9 +391,13 @@ function astar(G, s, e, mode, penalty, vehicle) {
     for (let k = G.outStart[v]; k < G.outStart[v + 1]; k++) {
       const b = G.outList[k];
       if (closed[b] || !allowed(G, a, b)) continue;
-      const tc = g[a] + transCost(G, a, b, mode, P);
+      const tr = g[a] + transCost(G, a, b, mode, P);
+      const av = avoidCost(G, a, b, mode, avoid, zeroStart.has(a) ? 0 : G.kind[a]);
+      const tc = tr + av;
       if (goals.has(b)) {
-        const c = tc + arcCost(G, b, mode, penalty) * goals.get(b);
+        // Đích nằm đúng đầu cạnh (0 m) → không tính là đi vào đường cần tránh
+        const fr = goals.get(b);
+        const c = (fr < 0.001 ? tr : tc) + arcCost(G, b, mode, penalty) * fr;
         if (c < best) { best = c; bestArc = b; bestFrac = goals.get(b); parentGoal = a; }
       }
       const nc = tc + arcCost(G, b, mode, penalty);
@@ -372,6 +456,16 @@ function maneuvers(G, coords, segArc, legEnds) {
     const v = G.to[a];
     const wa = W(i - 1), wb = W(i);
     if (legEnds.has(i)) { push('arrive', undefined, i); push('depart', undefined, i); i++; continue; }
+    if (wb.ferry && !wa.ferry) {
+      push('ferry', 'straight', i);
+      steps[steps.length - 1].text = `Lên phà${wb.name ? ' ' + wb.name : ''}`;
+      i++; continue;
+    }
+    if (wa.ferry && !wb.ferry) {
+      push('depart', 'straight', i);
+      steps[steps.length - 1].text = `Rời phà, đi tiếp${nameOf(wb) ? ' trên ' + nameOf(wb) : ''}`;
+      i++; continue;
+    }
     const ang = turnAngle(bearOf(i - 1), bearOf(i));
     const inter = G.nodeDeg[v] > 2;
     const nameChange = nameOf(wa) !== nameOf(wb);
@@ -415,6 +509,20 @@ function maneuvers(G, coords, segArc, legEnds) {
   return steps;
 }
 
+function usesKind(G, arcs, bit) {
+  for (let i = 0; i < arcs.length; i++) {
+    if (G.kind[arcs[i]] & bit) return true;
+    if (bit === 1 && i > 0 && G.booth[G.from[arcs[i]]]) return true;
+  }
+  return false;
+}
+
+function countBooths(G, segArc) {
+  let n = 0;
+  for (let i = 1; i < segArc.length; i++) if (G.booth[G.from[segArc[i]]]) n++;
+  return n;
+}
+
 function finishRoute(G, legs, vehicle, mode, index, intensity) {
   const coords = [], segArc = [], legEnds = new Set();
   for (const L of legs) {
@@ -436,8 +544,9 @@ function finishRoute(G, legs, vehicle, mode, index, intensity) {
     segFree.push(ff); segDur.push(td); free += ff; duration += td;
     maxspeed.push(w.maxspeed);
     congestion.push(levelOf(G.factor[a]));
-    if (w.toll) flags.toll = true;
-    if (w.hw === 'motorway') flags.motorway = true;
+    if (w.toll || (i > 0 && G.booth[G.from[a]])) flags.toll = true;
+    if (/^motorway/.test(w.hw || '')) flags.motorway = true;
+    if (w.ferry) flags.ferry = true;
     const nm = w.name || w.ref;
     if (nm) roadLen[nm] = (roadLen[nm] || 0) + d;
   }
@@ -453,7 +562,7 @@ function finishRoute(G, legs, vehicle, mode, index, intensity) {
     const startI = s.i, endI = next ? next.i : coords.length - 1;
     let dur = 0; for (let j = startI; j < endI; j++) dur += segDur[j];
     return {
-      text: instruction(s), type: s.maneuver.type, modifier: s.maneuver.modifier, exit: s.maneuver.exit,
+      text: s.text || instruction(s), type: s.maneuver.type, modifier: s.maneuver.modifier, exit: s.maneuver.exit,
       name: s.name || s.ref || '', distance: cum[endI] - cum[startI], duration: dur,
       location: s.maneuver.location, along: cum[startI], lanes: null
     };
@@ -462,6 +571,7 @@ function finishRoute(G, legs, vehicle, mode, index, intensity) {
   return {
     index, vehicle, mode, engine: 'vnav', coords, cum, distance: cum[cum.length - 1], duration, freeDuration: free,
     steps, maxspeed, congestion, segDur, segFree, flags, via, excluded: vehicle === 'motorbike' ? ['motorway'] : [],
+    tollBooths: countBooths(G, segArc),
     trafficIntensity: intensity, arcs: segArc
   };
 }
@@ -489,7 +599,9 @@ let reqId = 0;
 const post = m => self.postMessage({ ...m, id: reqId });
 
 async function route(msg) {
-  const { waypoints, vehicle, mode = 'fastest', traffic = {}, alternatives = true, reuse = false } = msg;
+  const { waypoints, vehicle, mode = 'fastest', traffic = {}, alternatives = true, reuse = false, avoid: av = {} } = msg;
+  // Bit: 1 = tránh thu phí, 2 = tránh phà, 4 = tránh cao tốc (ô tô; xe máy đã bị cấm hẳn)
+  const avoid = (av.toll && (vehicle === 'car' || vehicle === 'motorbike') ? 1 : 0) | (av.ferry ? 2 : 0) | (av.motorway && vehicle === 'car' ? 4 : 0);
   const G = await getGraph(waypoints, vehicle, reuse);
   G.applyTraffic(traffic);
   const snaps = waypoints.map(p => G.snap(p));
@@ -501,7 +613,7 @@ async function route(msg) {
     const legs = [];
     let cost = 0;
     for (let i = 1; i < snaps.length; i++) {
-      const r = astar(G, snaps[i - 1], snaps[i], mode, penalty, vehicle);
+      const r = astar(G, snaps[i - 1], snaps[i], mode, penalty, vehicle, avoid);
       if (!r) return null;
       cost += r.cost;
       legs.push({ ...buildLeg(G, snaps[i - 1], snaps[i], r), arcs: r.arcs });
@@ -527,10 +639,18 @@ async function route(msg) {
       for (let i = 0; i < r.arcs.length; i++) if (usedSets.some(s => s.has(r.arcs[i]))) shared += r.cum[i + 1] - r.cum[i];
       const cmp = mode === 'shortest' ? r.distance / routes[0].distance : r.duration / routes[0].duration;
       usedSets.push(set);
-      if (shared / r.distance < 0.75 && cmp < 1.45) routes.push(r);
+      // Tuyến thay thế không được đi qua thứ người dùng muốn tránh nếu tuyến chính đã tránh được
+      const breaks = [1, 2, 4].some(bit => (avoid & bit) && usesKind(G, r.arcs, bit) && !usesKind(G, best.legs.flatMap(l => l.arcs), bit));
+      if (shared / r.distance < 0.75 && cmp < 1.45 && !breaks) routes.push(r);
     }
   }
   routes.sort((a, b) => mode === 'shortest' ? a.distance - b.distance : a.duration - b.duration);
+  // Ghi lại: đã tránh được gì, gì không tránh được (không có đường khác)
+  const want = [['toll', 1], ['ferry', 2], ['motorway', 4]].filter(([, bit]) => avoid & bit).map(([k]) => k);
+  routes.forEach(r => {
+    r.avoidFailed = want.filter(k => r.flags[k]);
+    r.excluded = [...new Set([...r.excluded, ...want.filter(k => !r.flags[k])])];
+  });
   routes.forEach((r, i) => { r.index = i; r.computeMs = Math.round(performance.now() - t0); r.graphSize = { nodes: G.lon.length, arcs: G.from.length }; delete r.arcs; });
   return routes;
 }

@@ -53,14 +53,14 @@ export async function findRoutes(waypoints, vehicle, opts = {}) {
   const { engine = 'vnav', mode = 'fastest', traffic = true, tomtomKey = '', signal, onProgress } = opts;
   const intensity = traffic ? peakIntensity() : 0;
   const local = engine === 'vnav' && crowDistance(waypoints) <= LOCAL_MAX[vehicle] && typeof Worker !== 'undefined';
-  // Tránh cao tốc / thu phí: bộ định tuyến trên máy chưa hỗ trợ → dùng OSRM nếu người dùng yêu cầu (trừ xe máy luôn tránh cao tốc)
-  const needsServerAvoid = (opts.avoidToll || opts.avoidFerry || (opts.avoidHighway && vehicle === 'car'));
+  // Tránh thu phí / phà / cao tốc: bộ định tuyến trên máy tự xử lý (chi phí né tránh trong A*)
+  const avoid = { toll: !!opts.avoidToll, ferry: !!opts.avoidFerry, motorway: !!opts.avoidHighway };
   let routes = null, note = '';
 
-  if (local && !needsServerAvoid) {
+  if (local) {
     try {
       const tr = { intensity, reports: traffic ? activeReports() : [] };
-      routes = await callWorker({ waypoints, vehicle, mode, traffic: tr, alternatives: !opts.reroute, reuse: !!opts.reuse }, onProgress, signal);
+      routes = await callWorker({ waypoints, vehicle, mode, traffic: tr, avoid, alternatives: !opts.reroute, reuse: !!opts.reuse }, onProgress, signal);
       routes.forEach(r => { r.trafficSource = intensity || tr.reports.length ? 'predicted' : 'none'; });
       // Dữ liệu trực tiếp TomTom → tính lại với tốc độ thật
       if (traffic && tomtomKey && vehicle !== 'foot') {
@@ -68,7 +68,7 @@ export async function findRoutes(waypoints, vehicle, opts = {}) {
           onProgress?.('Đang lấy dữ liệu giao thông trực tiếp…');
           const realtime = (await Promise.all(routes.slice(0, 2).map(r => liveFlowAlong(r, tomtomKey, { max: routes.length > 1 ? 10 : 16, signal })))).flat();
           if (realtime.length) {
-            routes = await callWorker({ waypoints, vehicle, mode, traffic: { ...tr, realtime }, alternatives: !opts.reroute, reuse: true }, onProgress, signal);
+            routes = await callWorker({ waypoints, vehicle, mode, traffic: { ...tr, realtime }, avoid, alternatives: !opts.reroute, reuse: true }, onProgress, signal);
             routes.forEach(r => { r.trafficSource = 'live'; });
           }
         } catch (e) {
