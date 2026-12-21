@@ -325,3 +325,25 @@ body.dark .route-card.sel { background: #22314a; }
   #dirPanel { width: 424px; right: auto; border-radius: 0 0 16px 0; }
   body.mode-dir #rightFabs { top: calc(var(--sat) + 12px); bottom: auto; }
 }
+
+/* ---------- Chi tiết địa điểm ---------- */
+.muted { color: var(--fg2); }
+.place-head .ohs { font-size: 14px; margin-top: 3px; }
+.open { color: var(--green); }
+.closed { color: var(--danger); }
+a.pill { text-decoration: none; }
+.place-photo { margin: 0 14px 12px; border-radius: 14px; overflow: hidden; background: var(--bg2); max-height: 210px; }
+.place-photo img { display: block; width: 100%; height: 210px; object-fit: cover; }
+.info-row .v { flex: 1; min-width: 0; user-select: text; -webkit-user-select: text; }
+.info-row .addr-full { font-size: 15px; color: var(--fg); }
+.hours summary { cursor: pointer; list-style: none; }
+.hours summary::-webkit-details-marker { display: none; }
+.hours summary::after { content: ' ▾'; color: var(--fg2); }
+.hours[open] summary::after { content: ' ▴'; }
+.hours table { margin-top: 8px; border-collapse: collapse; font-size: 13.5px; }
+.hours td { padding: 3px 14px 3px 0; vertical-align: top; }
+.hours tr.today td { font-weight: 700; }
+.wiki { padding: 12px 18px; font-size: 14px; color: var(--fg); border-bottom: 1px solid var(--line); }
+.wiki p { margin: 0 0 6px; line-height: 1.5; }
+.wiki a { color: var(--primary); text-decoration: none; font-weight: 500; }
+.trow select { appearance: none; -webkit-appearance: none; }

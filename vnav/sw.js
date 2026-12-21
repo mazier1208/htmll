@@ -1,10 +1,10 @@
 // Service worker: chạy ngoại tuyến phần giao diện, lưu đệm ô bản đồ đã xem
-const VERSION = 'vnav-v1';
+const VERSION = 'vnav-v2';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css',
   'js/app.js', 'js/config.js', 'js/util.js', 'js/store.js', 'js/mapcore.js', 'js/icons.js',
-  'js/search.js', 'js/routing.js', 'js/overpass.js', 'js/navigation.js', 'js/drive.js',
+  'js/search.js', 'js/routing.js', 'js/overpass.js', 'js/navigation.js', 'js/drive.js', 'js/address.js', 'js/providers.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'
 ];
 const TILE_CACHE = 'vnav-tiles';

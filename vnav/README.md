@@ -11,6 +11,7 @@ Bạn thao tác giống Google Maps: chụm hai ngón tay để phóng to/thu nh
 | 2D / 3D | Nút 2D↔3D, **toà nhà 3D**, **địa hình 3D** (núi nổi khối theo độ cao thật), đổ bóng địa hình, la bàn, chế độ xoay theo hướng điện thoại |
 | Chủ quyền | Luôn hiển thị **Quần đảo Hoàng Sa (Việt Nam)**, **Quần đảo Trường Sa (Việt Nam)**, **Biển Đông** |
 | Tìm kiếm | Tìm địa điểm/địa chỉ/toạ độ, gợi ý khi gõ, tìm bằng giọng nói, lịch sử, địa điểm đã lưu, Nhà/Công ty |
+| Chi tiết địa điểm | Địa chỉ đầy đủ kiểu Việt Nam (số nhà, đường, phường/xã, quận/huyện, tỉnh/thành, mã bưu chính), **giờ mở cửa + trạng thái Đang mở/Đã đóng**, điện thoại (bấm để gọi), website, email, Facebook, tiện ích (Wi‑Fi, xe lăn, thanh toán, loại xăng, đầu sạc…), **ảnh và mô tả từ Wikipedia**, **Plus Code** (dùng được trên Google Maps), toạ độ, độ cao |
 | Quanh đây | Cây xăng, trạm sạc, nhà hàng, cà phê, ATM, bãi đỗ xe, khách sạn, bệnh viện, nhà thuốc, sửa xe, công an… |
 | Chỉ đường | Ô tô, **xe máy (tự tránh cao tốc)**, xe đạp, đi bộ; nhiều phương án tuyến; thêm điểm dừng; tránh trạm thu phí/cao tốc/phà; danh sách từng bước bằng tiếng Việt |
 | Dẫn đường | Dẫn đường từng chặng **bằng giọng nói tiếng Việt**, mũi tên rẽ, gợi ý làn đường, giờ đến, quãng đường còn lại, **tự tính lại tuyến khi đi sai**, giữ màn hình sáng, chế độ **mô phỏng** để xem trước |
@@ -52,6 +53,14 @@ python3 -m http.server 8080
 - Thời tiết, độ cao: Open-Meteo · Thư viện bản đồ: MapLibre GL JS 5 (đi kèm trong `vendor/`)
 
 Các dịch vụ miễn phí này có giới hạn lượt dùng hợp lý – phù hợp dùng cá nhân. Nếu phát hành rộng, nên tự chạy máy chủ OSRM/Nominatim hoặc dùng dịch vụ trả phí.
+
+### Địa chỉ chi tiết hơn với Vietmap hoặc Goong
+
+Dữ liệu OpenStreetMap ở Việt Nam còn thiếu số nhà ở nhiều nơi. Để có địa chỉ chi tiết đến số nhà, ngõ/hẻm như các app thương mại:
+**Menu → Cài đặt → Nguồn địa chỉ & tìm kiếm** → chọn **Vietmap** hoặc **Goong** → dán API key của bạn (đăng ký tài khoản nhà phát triển trên trang của họ).
+Tìm kiếm, ghim vị trí và địa chỉ của địa điểm sẽ dùng nguồn đó; nếu lỗi, app tự quay về OpenStreetMap.
+
+> Không dùng được dữ liệu Google Maps: điều khoản của Google cấm lấy dữ liệu địa điểm của họ để hiển thị trên bản đồ không phải của Google.
 
 ### Dùng bản đồ Vietmap / Goong / MapTiler
 

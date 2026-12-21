@@ -20,6 +20,8 @@ const defaults = {
     avoidToll: false,
     avoidFerry: false,
     customStyle: '',
+    geocoder: 'osm',         // osm | vietmap | goong
+    geoKey: '',
     simSpeed: 50
   },
   places: { home: null, work: null, saved: [] },

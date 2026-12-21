@@ -4,7 +4,8 @@ import { CATEGORIES, SOURCES } from './config.js';
 import { $, $$, toast, debounce, fmtDist, fmtDur, fmtClock, fmtCoord, escapeHtml, haversine, bboxOf, fetchJSON, unlockAudio } from './util.js';
 import { store, placeId } from './store.js';
 import { MapCore } from './mapcore.js';
-import { searchPlaces, reverseGeocode, searchNearby } from './search.js';
+import { searchPlaces, reverseGeocode, searchNearby, resolvePlace, enrichPlace } from './search.js';
+import { parseOpeningHours, openingStatus, weekTable, plusCode, shortPlusCode } from './address.js';
 import { getRoutes, VEHICLES, routeSpeedFeatures } from './routing.js';
 import { fetchSignsInView, fetchSpeedLimitsInView } from './overpass.js';
 import { Navigator, speak } from './navigation.js';
@@ -370,7 +371,11 @@ $('#results').addEventListener('click', e => {
   choosePlace(p);
 });
 
-function choosePlace(p) {
+async function choosePlace(p) {
+  if (!p.lngLat && p.ref) {
+    try { p = await resolvePlace(p); }
+    catch (e) { toast('Không lấy được toạ độ địa điểm, thử lại sau'); return; }
+  }
   if (!p.me) store.addHistory(stripPlace(p));
   if (app.pick) {
     const idx = app.pick.index;
@@ -383,8 +388,8 @@ function choosePlace(p) {
 }
 
 function stripPlace(p) {
-  const { name, address, category, lngLat, osm, phone, website, hours } = p;
-  return { name, address, category, lngLat, osm, phone, website, hours };
+  const { name, address, fullAddress, category, lngLat, osm, ref, phone, website, hours } = p;
+  return { name, address, fullAddress, category, lngLat, osm, ref, phone, website, hours };
 }
 
 // Tìm bằng giọng nói
@@ -418,27 +423,69 @@ function selectPlace(p, { keepList = false, fly = true } = {}) {
     const h = map.getContainer().clientHeight;
     map.flyTo({ center: p.lngLat, zoom: Math.max(map.getZoom(), 16), padding: { bottom: Math.min(300, h * 0.35), top: 0, left: 0, right: 0 }, speed: 1.6 });
   }
-  renderPlace(p, keepList);
+  p._fromList = keepList;
+  renderPlace(p);
+  loadPlaceDetails(p);
 }
 
-function renderPlace(p, fromList) {
+// Tải thêm chi tiết (địa chỉ đầy đủ, giờ mở cửa, liên hệ, ảnh, Wikipedia) rồi cập nhật bảng
+async function loadPlaceDetails(p) {
+  p._loading = true;
+  const elev = fetchJSON(`${SOURCES.weather.replace('forecast', 'elevation')}?latitude=${p.lngLat[1]}&longitude=${p.lngLat[0]}`, { timeout: 6000 })
+    .then(j => { if (j.elevation) p.elevation = Math.round(j.elevation[0]); }).catch(() => {});
+  try {
+    const extra = await enrichPlace(p);
+    for (const [k, v] of Object.entries(extra)) if (v != null && v !== '' && (p[k] == null || p[k] === '' || k === 'fullAddress' && extra.addressSource)) p[k] = v;
+    if (p.type === 'coord' && extra.fullAddress && p.name === 'Vị trí đã ghim') p.address = extra.fullAddress;
+  } catch (e) { console.warn(e); }
+  await elev;
+  p._loading = false;
+  if (app.selected === p) renderPlace(p, { update: true });
+}
+
+const telLinks = v => v.split(/[;,]/).map(x => x.trim()).filter(Boolean).map(x => `<a href="tel:${escapeHtml(x.replace(/[^\d+]/g, ''))}">${escapeHtml(x)}</a>`).join('<br>');
+const urlHref = u => /^https?:\/\//i.test(u) ? u : 'https://' + u;
+
+function renderPlace(p, { update = false } = {}) {
+  const fromList = p._fromList;
   const dist = app.myPos ? haversine(app.myPos, p.lngLat) : null;
   const saved = store.isSaved(p);
+  const week = parseOpeningHours(p.hours);
+  const st = openingStatus(week);
   const sub = [p.category, dist != null ? fmtDist(dist) : ''].filter(Boolean).join(' · ');
+  const addr = p.fullAddress || p.address || '';
+  const pc = plusCode(p.lngLat[1], p.lngLat[0]);
+  const pcLocal = [p.ward, p.city].filter(Boolean).join(', ') || (addr.split(',').slice(-2).join(',').trim());
   const rows = [];
-  if (p.address) rows.push(['📍', escapeHtml(p.address)]);
-  rows.push(['🧭', `<span id="coordTxt">${fmtCoord(p.lngLat)}</span> <button class="link" data-act="copy">Sao chép</button>`]);
-  rows.push(['⛰️', '<span id="elevTxt">Độ cao: …</span>']);
-  if (p.phone) rows.push(['📞', `<a href="tel:${escapeHtml(p.phone.split(';')[0])}">${escapeHtml(p.phone)}</a>`]);
-  if (p.website) rows.push(['🌐', `<a href="${escapeHtml(p.website)}" target="_blank" rel="noopener">${escapeHtml(p.website)}</a>`]);
-  if (p.hours) rows.push(['🕒', escapeHtml(p.hours)]);
-  if (p.osm) rows.push(['🗺️', `<a href="https://www.openstreetmap.org/${{ N: 'node', W: 'way', R: 'relation' }[p.osm[0]]}/${p.osm.slice(1)}" target="_blank" rel="noopener">Xem / sửa trên OpenStreetMap</a>`]);
+  if (addr) rows.push(['📍', `<div class="addr-full">${escapeHtml(addr)}</div>${p.postcode ? `<small class="muted">Mã bưu chính: ${escapeHtml(p.postcode)}</small><br>` : ''}<button class="link" data-act="copyaddr">Sao chép địa chỉ</button>${p.addressSource ? ` <small class="muted">· Nguồn: ${escapeHtml(p.addressSource)}</small>` : ''}`]);
+  else if (p._loading) rows.push(['📍', '<span class="muted">Đang tìm địa chỉ…</span>']);
+  if (p.hours) {
+    rows.push(['🕒', week
+      ? `<details class="hours"><summary>${st ? `<b class="${st.open ? 'open' : 'closed'}">${st.open ? 'Đang mở cửa' : 'Đã đóng cửa'}</b> · ${escapeHtml(st.text)}` : 'Giờ mở cửa'}</summary>
+          <table>${weekTable(week).map((r, i) => `<tr class="${i === (new Date().getDay() + 6) % 7 ? 'today' : ''}"><td>${r.day}</td><td>${r.text}</td></tr>`).join('')}</table></details>`
+      : escapeHtml(p.hours)]);
+  }
+  if (p.phone) rows.push(['📞', telLinks(p.phone)]);
+  if (p.website) rows.push(['🌐', `<a href="${escapeHtml(urlHref(p.website))}" target="_blank" rel="noopener">${escapeHtml(p.website.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''))}</a>`]);
+  if (p.email) rows.push(['✉️', `<a href="mailto:${escapeHtml(p.email)}">${escapeHtml(p.email)}</a>`]);
+  if (p.facebook) rows.push(['📘', `<a href="${escapeHtml(urlHref(p.facebook.includes('facebook.com') ? p.facebook : 'facebook.com/' + p.facebook))}" target="_blank" rel="noopener">Facebook</a>`]);
+  for (const [ico, txt] of p.extraRows || []) rows.push([ico, escapeHtml(txt)]);
+  rows.push(['➕', `<b>${shortPlusCode(pc)}</b> ${escapeHtml(pcLocal)} <button class="link" data-act="copypc">Sao chép</button><br><small class="muted">Plus Code – dùng được trên Google Maps</small>`]);
+  rows.push(['🧭', `${fmtCoord(p.lngLat)} <button class="link" data-act="copy">Sao chép</button>`]);
+  if (p.elevation != null) rows.push(['⛰️', `Độ cao: ${p.elevation} m so với mực nước biển`]);
+  if (p.osm) rows.push(['🗺️', `<a href="https://www.openstreetmap.org/${{ N: 'node', W: 'way', R: 'relation' }[p.osm[0]]}/${p.osm.slice(1)}" target="_blank" rel="noopener">Xem / bổ sung thông tin trên OpenStreetMap</a>`]);
+
+  const wiki = p.wiki ? `<div class="wiki"><p>${escapeHtml(p.wiki.extract.length > 420 ? p.wiki.extract.slice(0, 400).replace(/\s\S*$/, '') + '…' : p.wiki.extract)}</p>${p.wiki.url ? `<a href="${escapeHtml(p.wiki.url)}" target="_blank" rel="noopener">Đọc thêm trên Wikipedia${p.wiki.lang !== 'vi' ? ' (tiếng Anh)' : ''}</a>` : ''}</div>` : '';
+  const photo = p.photo ? `<div class="place-photo"><img src="${escapeHtml(p.photo)}" alt="" loading="lazy" onerror="this.parentNode.remove()"></div>` : '';
 
   const html = `
-    <div class="place-head"><h2>${escapeHtml(p.name)}</h2>${sub ? `<div class="cat">${escapeHtml(sub)}</div>` : ''}</div>
+    <div class="place-head"><h2>${escapeHtml(p.name)}</h2>${sub ? `<div class="cat">${escapeHtml(sub)}</div>` : ''}
+      ${st ? `<div class="ohs"><b class="${st.open ? 'open' : 'closed'}">${st.open ? 'Đang mở cửa' : 'Đã đóng cửa'}</b> · ${escapeHtml(st.text)}</div>` : ''}
+      ${addr && p.type !== 'coord' ? `<div class="addr">${escapeHtml(addr)}</div>` : ''}</div>
     <div class="actions">
       <button class="pill primary" data-act="dir"><svg viewBox="0 0 24 24"><path d="M12 2l10 10-10 10L2 12z"/></svg>Chỉ đường</button>
       ${app.myPos ? '<button class="pill green" data-act="go"><svg viewBox="0 0 24 24"><path d="M12 2l7 19-7-4-7 4z"/></svg>Bắt đầu</button>' : ''}
+      ${p.phone ? `<a class="pill" href="tel:${escapeHtml(p.phone.split(/[;,]/)[0].replace(/[^\d+]/g, ''))}">📞 Gọi</a>` : ''}
       <button class="pill" data-act="save">${saved ? '★ Đã lưu' : '☆ Lưu'}</button>
       <button class="pill" data-act="share">Chia sẻ</button>
       <button class="pill" data-act="near">Tìm quanh đây</button>
@@ -446,20 +493,25 @@ function renderPlace(p, fromList) {
       <button class="pill" data-act="work">Đặt làm Công ty</button>
       ${fromList ? '<button class="pill" data-act="back">‹ Danh sách</button>' : ''}
     </div>
-    <div class="info-list">${rows.map(r => `<div class="info-row"><div class="k">${r[0]}</div><div>${r[1]}</div></div>`).join('')}</div>`;
-  sheet.open(html, { peek: 196, onClose: () => {
-    pin.remove(); app.selected = null;
-    if (fromList && app.list) { setMode('list'); showList(app.listTitle, app.list, app.listIcon, false); }
-    else if (app.mode === 'place') setMode('browse');
-  } });
+    ${photo}
+    <div class="info-list">${rows.map(r => `<div class="info-row"><div class="k">${r[0]}</div><div class="v">${r[1]}</div></div>`).join('')}</div>
+    ${wiki}`;
+  if (update && sheet.isOpen) {
+    const top = sheet.body.scrollTop;
+    sheet.body.innerHTML = html;
+    sheet.body.scrollTop = top;
+  } else {
+    sheet.open(html, { peek: 214, onClose: () => {
+      pin.remove(); app.selected = null;
+      if (fromList && app.list) { setMode('list'); showList(app.listTitle, app.list, app.listIcon, false); }
+      else if (app.mode === 'place') setMode('browse');
+    } });
+  }
   sheet.body.onclick = e => {
     const a = e.target.closest('[data-act]');
     if (!a) return;
     placeAction(a.dataset.act, p, a);
   };
-  fetchJSON(`${SOURCES.weather.replace('forecast', 'elevation')}?latitude=${p.lngLat[1]}&longitude=${p.lngLat[0]}`, { timeout: 6000 })
-    .then(j => { const el = $('#elevTxt'); if (el && j.elevation) el.textContent = `Độ cao: ${Math.round(j.elevation[0])} m so với mực nước biển`; })
-    .catch(() => { const el = $('#elevTxt'); if (el) el.closest('.info-row').remove(); });
 }
 
 async function placeAction(act, p, btn) {
@@ -469,6 +521,8 @@ async function placeAction(act, p, btn) {
     case 'save': { const s = store.toggleSaved(stripPlace(p)); btn.textContent = s ? '★ Đã lưu' : '☆ Lưu'; toast(s ? 'Đã lưu địa điểm' : 'Đã bỏ lưu'); break; }
     case 'share': sharePlace(p); break;
     case 'copy': copyText(fmtCoord(p.lngLat)); break;
+    case 'copyaddr': copyText(`${p.type === 'coord' ? '' : p.name + ', '}${p.fullAddress || p.address || ''}`); break;
+    case 'copypc': copyText(plusCode(p.lngLat[1], p.lngLat[0])); break;
     case 'near': openNearbyPicker(p.lngLat); break;
     case 'home': store.setHome(stripPlace(p)); toast('Đã đặt làm Nhà'); break;
     case 'work': store.setWork(stripPlace(p)); toast('Đã đặt làm Công ty'); break;
@@ -884,12 +938,6 @@ map.on('click', e => {
     const g = base.geometry.type === 'Point' ? base.geometry.coordinates : ll;
     const p = { name: pr['name:vi'] || pr.name, category: poiClassVi(pr.class, pr.subclass), lngLat: g, address: '' };
     selectPlace(p, { fly: false });
-    reverseGeocode(g).then(r => {
-      if (app.selected !== p) return;
-      p.address = [r.name !== p.name ? r.name : '', r.address].filter(Boolean).join(', ');
-      if (r.extratags) { p.phone = r.extratags.phone; p.website = r.extratags.website; p.hours = r.extratags.opening_hours; }
-      renderPlace(p);
-    });
     return;
   }
   if (sheet.isOpen && (app.mode === 'place' || app.mode === 'list')) { sheet.close(); return; }
@@ -935,13 +983,7 @@ async function onLongPress(ll) {
     setDirPoint(app.dir.points.length - 1, p);
     return;
   }
-  const temp = { name: 'Vị trí đã ghim', address: 'Đang tìm địa chỉ…', lngLat: ll, type: 'coord' };
-  selectPlace(temp, { fly: false });
-  const p = await reverseGeocode(ll);
-  if (app.selected === temp) {
-    Object.assign(temp, { name: 'Vị trí đã ghim', address: [p.name !== 'Vị trí đã ghim' ? p.name : '', p.address].filter(Boolean).join(', ') });
-    renderPlace(temp);
-  }
+  selectPlace({ name: 'Vị trí đã ghim', address: '', lngLat: ll, type: 'coord' }, { fly: false });
 }
 
 // ====================================================================
@@ -1100,6 +1142,17 @@ function openSettings() {
       ${toggleRow('cameraWarn', '📷', 'Cảnh báo camera & nguy hiểm', 'Đọc cảnh báo khi đến gần', s.cameraWarn)}
       <div class="trow"><span class="tico">⚠️</span><span class="tl">Cảnh báo khi vượt quá<small>km/h so với giới hạn</small></span><input type="range" min="0" max="15" step="1" value="${s.overspeedTolerance}" data-key="overspeedTolerance"><output>${s.overspeedTolerance}</output></div>
       <div class="trow"><span class="tico">🎮</span><span class="tl">Tốc độ mô phỏng (km/h)</span><input type="range" min="10" max="120" step="5" value="${s.simSpeed}" data-key="simSpeed"><output>${s.simSpeed}</output></div>
+    </div>
+    <div class="section-title">Nguồn địa chỉ & tìm kiếm</div>
+    <div class="toggles">
+      <div class="trow col"><span class="tl">Nguồn dữ liệu địa chỉ<small>Mặc định dùng OpenStreetMap (miễn phí). Vietmap hoặc Goong có số nhà, ngõ/hẻm, phường/xã chi tiết hơn – cần API key của bạn (đăng ký tại trang nhà phát triển của họ).</small></span>
+        <select data-key="geocoder">
+          <option value="osm" ${s.geocoder === 'osm' ? 'selected' : ''}>OpenStreetMap (miễn phí)</option>
+          <option value="vietmap" ${s.geocoder === 'vietmap' ? 'selected' : ''}>Vietmap (cần API key)</option>
+          <option value="goong" ${s.geocoder === 'goong' ? 'selected' : ''}>Goong (cần API key)</option>
+        </select>
+        <input type="text" data-key="geoKey" value="${escapeHtml(s.geoKey)}" placeholder="API key" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </div>
     </div>
     <div class="section-title">Nguồn bản đồ nâng cao</div>
     <div class="toggles"><div class="trow col"><span class="tl">Style URL tùy chỉnh (MapLibre/Mapbox GL)<small>Ví dụ style của Vietmap, Goong, MapTiler… kèm API key của bạn. Để trống để dùng bản đồ mở mặc định.</small></span>

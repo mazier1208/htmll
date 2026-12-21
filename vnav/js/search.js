@@ -3,6 +3,9 @@
 import { SOURCES, VN_SEARCH_BBOX } from './config.js';
 import { fetchJSON, haversine } from './util.js';
 import { overpass } from './overpass.js';
+import { store } from './store.js';
+import { PROVIDERS } from './providers.js';
+import { formatNominatimAddress, formatPhotonAddress, formatOsmTags, extraInfoRows } from './address.js';
 
 const CAT_VI = {
   restaurant: 'Nhà hàng', cafe: 'Quán cà phê', fuel: 'Cây xăng', hospital: 'Bệnh viện', clinic: 'Phòng khám',
@@ -20,6 +23,11 @@ function catLabel(key, value) {
   return CAT_VI[value] || CAT_VI[key] || '';
 }
 
+function provider() {
+  const id = store.s.geocoder, key = (store.s.geoKey || '').trim();
+  return id && id !== 'osm' && key && PROVIDERS[id] ? { api: PROVIDERS[id], key, id } : null;
+}
+
 // Nhận diện toạ độ "21.0285, 105.8542"
 export function parseCoords(q) {
   const m = /^\s*(-?\d{1,3}(?:\.\d+)?)\s*[,; ]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/.exec(q);
@@ -33,11 +41,11 @@ export function parseCoords(q) {
 function photonToPlace(f) {
   const p = f.properties;
   const street = [p.housenumber, p.street].filter(Boolean).join(' ');
-  const parts = [street !== p.name ? street : '', p.locality, p.district, p.city, p.county, p.state].filter(Boolean);
-  const uniq = [...new Set(parts)].filter(x => x !== p.name);
+  const addr = formatPhotonAddress(p);
   return {
-    name: p.name || street || uniq[0] || 'Địa điểm',
-    address: uniq.join(', '),
+    name: p.name || street || addr.full.split(',')[0] || 'Địa điểm',
+    address: addr.full,
+    postcode: addr.postcode,
     category: catLabel(p.osm_key, p.osm_value),
     lngLat: f.geometry.coordinates,
     osm: p.osm_type && p.osm_id ? `${p.osm_type}${p.osm_id}` : undefined,
@@ -47,20 +55,21 @@ function photonToPlace(f) {
 
 function nominatimToPlace(r) {
   const a = r.address || {};
-  const name = r.name || [a.house_number, a.road].filter(Boolean).join(' ') || r.display_name.split(',')[0];
+  const name = r.namedetails?.['name:vi'] || r.name || [a.house_number, a.road].filter(Boolean).join(' ') || r.display_name.split(',')[0];
+  const fa = formatNominatimAddress(a, name);
   return {
     name,
-    address: r.display_name.split(',').slice(1).map(s => s.trim()).filter(s => s && s !== 'Việt Nam' && !/^\d{5,6}$/.test(s)).join(', '),
-    category: catLabel(r.class, r.type),
+    address: fa.full,
+    ...fa,
+    fullAddress: fa.full,
+    category: catLabel(r.category || r.class, r.type),
     lngLat: [+r.lon, +r.lat],
     osm: r.osm_type ? `${r.osm_type[0].toUpperCase()}${r.osm_id}` : undefined,
     extratags: r.extratags
   };
 }
 
-export async function searchPlaces(q, near, signal) {
-  const c = parseCoords(q);
-  if (c) return [c];
+async function osmSearch(q, near, signal) {
   const params = new URLSearchParams({ q, limit: '10', bbox: VN_SEARCH_BBOX });
   if (near) { params.set('lat', near[1]); params.set('lon', near[0]); params.set('location_bias_scale', '0.3'); }
   let results = [];
@@ -72,18 +81,43 @@ export async function searchPlaces(q, near, signal) {
   }
   if (results.length < 3) {
     try {
-      const p = new URLSearchParams({ q, format: 'jsonv2', addressdetails: '1', limit: '8', countrycodes: 'vn', 'accept-language': 'vi' });
+      const p = new URLSearchParams({ q, format: 'jsonv2', addressdetails: '1', namedetails: '1', limit: '8', countrycodes: 'vn', 'accept-language': 'vi' });
       const j = await fetchJSON(`${SOURCES.nominatim}/search?${p}`, { signal, timeout: 10000 });
       const more = j.map(nominatimToPlace);
       for (const m of more) if (!results.some(r => haversine(r.lngLat, m.lngLat) < 50)) results.push(m);
     } catch (e) { if (e.name === 'AbortError') throw e; }
   }
-  if (near) results.forEach(r => { r.distance = haversine(near, r.lngLat); });
   return results;
 }
 
+export async function searchPlaces(q, near, signal) {
+  const c = parseCoords(q);
+  if (c) return [c];
+  let results = null;
+  const pv = provider();
+  if (pv) {
+    try { results = await pv.api.autocomplete(q, near, pv.key, signal); }
+    catch (e) { if (e.name === 'AbortError') throw e; console.warn(pv.id, e); results = null; }
+  }
+  if (!results || !results.length) results = await osmSearch(q, near, signal);
+  if (near) results.forEach(r => { if (r.lngLat) r.distance = haversine(near, r.lngLat); });
+  return results;
+}
+
+// Lấy toạ độ cho kết quả của Vietmap/Goong (kết quả gợi ý chưa có toạ độ)
+export async function resolvePlace(p) {
+  if (p.lngLat || !p.ref) return p;
+  const api = PROVIDERS[p.ref.provider];
+  const d = await api.details(p.ref.id, store.s.geoKey.trim());
+  return { ...p, ...d, name: p.name || d.name, category: p.category };
+}
+
 export async function reverseGeocode(lngLat) {
-  const p = new URLSearchParams({ lat: lngLat[1], lon: lngLat[0], format: 'jsonv2', zoom: '18', addressdetails: '1', 'accept-language': 'vi', extratags: '1' });
+  const pv = provider();
+  if (pv) {
+    try { return await pv.api.reverse(lngLat, pv.key); } catch (e) { console.warn(pv.id, e); }
+  }
+  const p = new URLSearchParams({ lat: lngLat[1], lon: lngLat[0], format: 'jsonv2', zoom: '18', addressdetails: '1', namedetails: '1', 'accept-language': 'vi', extratags: '1' });
   try {
     const r = await fetchJSON(`${SOURCES.nominatim}/reverse?${p}`, { timeout: 9000 });
     if (r.error) throw new Error(r.error);
@@ -95,6 +129,98 @@ export async function reverseGeocode(lngLat) {
   }
 }
 
+// ------------------------------------------------------------------
+//  Bổ sung chi tiết địa điểm: địa chỉ đầy đủ, liên hệ, giờ mở cửa, ảnh, Wikipedia
+// ------------------------------------------------------------------
+async function nominatimLookup(osm) {
+  const p = new URLSearchParams({ osm_ids: osm, format: 'jsonv2', addressdetails: '1', extratags: '1', namedetails: '1', 'accept-language': 'vi' });
+  const j = await fetchJSON(`${SOURCES.nominatim}/lookup?${p}`, { timeout: 9000 });
+  return j[0];
+}
+
+async function wikiSummary(lang, title) {
+  const j = await fetchJSON(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`, { timeout: 8000 });
+  return {
+    title: j.title, extract: j.extract, url: j.content_urls?.mobile?.page || j.content_urls?.desktop?.page,
+    photo: j.originalimage?.source || j.thumbnail?.source, lang
+  };
+}
+
+async function wikidataInfo(qid) {
+  const j = await fetchJSON(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${qid}&props=sitelinks|claims&sitefilter=viwiki|enwiki&format=json&origin=*`, { timeout: 8000 });
+  const e = j.entities?.[qid];
+  if (!e) return {};
+  const img = e.claims?.P18?.[0]?.mainsnak?.datavalue?.value;
+  const site = e.sitelinks?.viwiki ? ['vi', e.sitelinks.viwiki.title] : e.sitelinks?.enwiki ? ['en', e.sitelinks.enwiki.title] : null;
+  return { image: img, site };
+}
+
+const commonsUrl = file => `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file.replace(/^File:/i, ''))}?width=800`;
+
+export async function enrichPlace(p) {
+  const out = {};
+  let tags = p.extratags || null;
+
+  // 1) Thông tin OSM đầy đủ
+  try {
+    const r = p.osm ? await nominatimLookup(p.osm) : null;
+    if (r) {
+      const n = nominatimToPlace(r);
+      Object.assign(out, { fullAddress: n.address, houseNumber: n.houseNumber, street: n.street, ward: n.ward, district: n.district, city: n.city, postcode: n.postcode });
+      tags = { ...(r.extratags || {}), ...(tags || {}) };
+      if (!p.category && n.category) out.category = n.category;
+    }
+  } catch { /* bỏ qua */ }
+
+  // 2) Địa chỉ chính xác hơn từ nguồn thương mại (nếu có key) hoặc địa chỉ ngược OSM
+  if (!p.fullAddress && (provider() || !out.fullAddress)) {
+    try {
+      const r = await reverseGeocode(p.lngLat);
+      if (r.type !== 'coord') {
+        const addr = r.fullAddress || r.address;
+        if (provider() || !out.fullAddress) out.fullAddress = addr;
+        if (r.source) out.addressSource = r.source;
+        for (const k of ['ward', 'district', 'city', 'postcode']) if (!out[k] && r[k]) out[k] = r[k];
+        if (!tags && r.extratags && p.type !== 'coord') tags = r.extratags;
+      }
+    } catch { /* bỏ qua */ }
+  }
+
+  // 3) Liên hệ, giờ mở cửa, tiện ích
+  if (tags) {
+    const t = tags;
+    out.phone = p.phone || t.phone || t['contact:phone'] || t['contact:mobile'];
+    out.website = p.website || t.website || t['contact:website'] || t.url;
+    out.email = t.email || t['contact:email'];
+    out.facebook = t['contact:facebook'] || t.facebook;
+    out.hours = p.hours || t.opening_hours;
+    out.extraRows = extraInfoRows(t);
+    out.wikidata = t.wikidata;
+    out.wikipedia = t.wikipedia;
+    if (t.image && /^https?:/.test(t.image)) out.photo = t.image;
+    else if (t.wikimedia_commons && /^File:/i.test(t.wikimedia_commons)) out.photo = commonsUrl(t.wikimedia_commons);
+    if (!out.fullAddress) { const a = formatOsmTags(t); if (a) out.fullAddress = a; }
+  }
+
+  // 4) Wikipedia / Wikidata: mô tả + ảnh
+  try {
+    let site = null;
+    if (out.wikipedia) { const m = /^([a-z-]+):(.+)$/.exec(out.wikipedia); if (m) site = [m[1], m[2]]; }
+    if (out.wikidata) {
+      const wd = await wikidataInfo(out.wikidata);
+      if (!out.photo && wd.image) out.photo = commonsUrl(wd.image);
+      if (wd.site && (!site || site[0] !== 'vi')) site = wd.site;
+    }
+    if (site) {
+      const w = await wikiSummary(site[0], site[1]);
+      out.wiki = w;
+      if (!out.photo && w.photo) out.photo = w.photo;
+    }
+  } catch { /* bỏ qua */ }
+
+  return out;
+}
+
 // Tìm quanh đây theo danh mục (Overpass)
 export async function searchNearby(cat, center, radius = 3000) {
   const q = `[out:json][timeout:20];(nwr${cat.q}(around:${radius},${center[1]},${center[0]}););out center tags 80;`;
@@ -102,10 +228,9 @@ export async function searchNearby(cat, center, radius = 3000) {
   return j.elements.map(e => {
     const t = e.tags || {};
     const lngLat = e.type === 'node' ? [e.lon, e.lat] : [e.center.lon, e.center.lat];
-    const addr = [t['addr:housenumber'], t['addr:street'], t['addr:subdistrict'] || t['addr:ward'], t['addr:district'], t['addr:city']].filter(Boolean).join(', ');
     return {
       name: t['name:vi'] || t.name || t.brand || t.operator || cat.label,
-      address: addr,
+      address: formatOsmTags(t),
       category: cat.label,
       lngLat,
       distance: haversine(center, lngLat),
@@ -113,6 +238,7 @@ export async function searchNearby(cat, center, radius = 3000) {
       website: t.website || t['contact:website'],
       hours: t.opening_hours,
       brand: t.brand,
+      extratags: t,
       osm: `${e.type[0].toUpperCase()}${e.id}`
     };
   }).sort((a, b) => a.distance - b.distance);
