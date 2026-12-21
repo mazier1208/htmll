@@ -186,12 +186,13 @@ export async function addressSearch(q, signal) {
   // điểm khớp xã/phường/huyện trong địa chỉ của kết quả
   const areaScore = p => { const t = normalizeVi([p.name, p.address].join(' ')); return areaText.filter(x => t.includes(x)).length; };
   const base = { bbox, lang: 'default' };
-  const area = [a.ward, a.district].filter(Boolean).join(' ');
+  // Tên phường/huyện KHÔNG đưa vào câu tìm: sau sáp nhập 2025 nhiều tên cũ không còn trong dữ liệu và làm hỏng
+  // kết quả. Khung tỉnh đã giới hạn phạm vi; tên phường/huyện chỉ dùng để chọn đúng đường khi trùng tên (areaScore).
   const jobs = {};
   if (a.street) {
-    jobs.exact = photonRaw({ ...base, q: [a.house, a.street, area].filter(Boolean).join(' '), limit: '10' }, signal);
-    jobs.street = photonLayer({ ...base, q: [a.street, area].filter(Boolean).join(' '), layer: 'street', limit: '15' }, signal);
-    if (a.house) jobs.houses = photonLayer({ ...base, q: a.street + (area ? ' ' + area : ''), layer: 'house', limit: '40' }, signal);
+    jobs.exact = photonRaw({ ...base, q: [a.house, a.street].filter(Boolean).join(' '), limit: '10' }, signal);
+    jobs.street = photonLayer({ ...base, q: a.street, layer: 'street', limit: '15' }, signal);
+    if (a.house) jobs.houses = photonLayer({ ...base, q: a.street, layer: 'house', limit: '40' }, signal);
   }
   if (a.ward || a.district || a.hamlet) jobs.area = photonRaw({ ...base, q: [a.hamlet, a.ward || a.district].filter(Boolean).join(' '), limit: '8' }, signal);
   if (!a.street && a.rest.length) jobs.poi = photonRaw({ ...base, q: a.rest.join(' '), limit: '10' }, signal);
