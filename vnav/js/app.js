@@ -6,7 +6,7 @@ const PIN_ICO = tint('pin', '#5f6368'), STAR_ICO = tint('star', '#f29900'), CLOC
 import { $, $$, toast, debounce, fmtDist, fmtDur, fmtClock, fmtCoord, escapeHtml, haversine, bboxOf, fetchJSON, unlockAudio, projectOnLine, pointAlong } from './util.js';
 import { store, placeId } from './store.js';
 import { MapCore } from './mapcore.js';
-import { searchPlaces, reverseGeocode, searchNearby, resolvePlace, enrichPlace } from './search.js';
+import { searchPlaces, reverseGeocode, resolvePlace, enrichPlace, nearbyOverpass, nearbyNominatim, mergeNearby, catTags } from './search.js';
 import { rankResults, matchHistory, TIERS } from './rank.js';
 import { parseOpeningHours, openingStatus, weekTable, plusCode, shortPlusCode } from './address.js';
 import { VEHICLES, routeSpeedFeatures } from './routing.js';
@@ -405,37 +405,99 @@ chipsEl.addEventListener('click', e => {
   runCategory(cat);
 });
 
+// Địa điểm có sẵn trong ô bản đồ đã tải (hiện ngay, không cần mạng)
+function tilePois(cat, center, radius) {
+  const { values } = catTags(cat);
+  if (!values.length || !map.getSource('openmaptiles')) return [];
+  let feats = [];
+  try { feats = map.querySourceFeatures('openmaptiles', { sourceLayer: 'poi' }); } catch { return []; }
+  const out = [];
+  for (const f of feats) {
+    const pr = f.properties || {};
+    if (!values.includes(pr.subclass) || f.geometry?.type !== 'Point') continue;
+    const lngLat = f.geometry.coordinates;
+    const d = haversine(center, lngLat);
+    if (d > radius) continue;
+    const name = pr['name:vi'] || pr.name || cat.label;
+    if (out.some(o => o.name === name && haversine(o.lngLat, lngLat) < 30)) continue;
+    out.push({ name, address: '', category: cat.label, lngLat, distance: d });
+  }
+  return out;
+}
+
+let catRun = 0, catCtl = null;
 async function runCategory(cat, center) {
-  center = center || [map.getCenter().lng, map.getCenter().lat];
+  // "Gần đây" = quanh bạn nếu bản đồ đang ở gần bạn, nếu không thì quanh vùng đang xem
+  const mc = [map.getCenter().lng, map.getCenter().lat];
+  center = center || (app.myPos && haversine(mc, app.myPos) < 3000 ? app.myPos : mc);
   $$('.chip').forEach(c => c.classList.toggle('on', c.dataset.cat === cat.id));
   setMode('list');
-  sheet.open(`<div class="place-head"><h2 class="h-ico">${catIcon(cat.id)}${cat.label} gần đây</h2></div><div class="spinner"></div>`, { peek: 300, onClose: clearList });
-  try {
-    const r = map.getZoom() > 15 ? 1500 : map.getZoom() > 13 ? 3000 : 6000;
-    const items = await searchNearby(cat, center, r);
-    showList(`${cat.label} gần đây`, items, catIcon(cat.id));
-  } catch (e) {
-    sheet.open(`<div class="place-head"><h2>${cat.label}</h2></div><div class="empty">Không tải được dữ liệu. Thử lại sau.</div>`, { peek: 200, onClose: clearList });
+  const run = ++catRun;
+  catCtl?.abort(); catCtl = new AbortController();
+  const signal = catCtl.signal;
+  const title = `${cat.label} gần đây`, icon = catIcon(cat.id);
+  const live = () => run === catRun && app.mode === 'list';
+  sheet.open(`<div class="place-head"><h2 class="h-ico">${icon}${cat.label} gần đây</h2></div><div class="spinner"></div>`, { peek: 300, onClose: clearList });
+
+  let radius = map.getZoom() > 15 ? 2000 : map.getZoom() > 13 ? 4000 : 8000;
+  let items = tilePois(cat, center, radius);
+  let fitted = false;
+  const show = (note, loading) => {
+    if (!live()) return;
+    showList(title, items, icon, !fitted && items.length > 0, { note, loading, retry: () => runCategory(cat, center) });
+    if (items.length) fitted = true;
+  };
+  if (items.length) show(`Trong bán kính ${fmtDist(radius)}`, true);
+
+  let anyOk = false;
+  for (let step = 0; step < 3; step++) {
+    const r0 = radius;
+    const add = r => { anyOk = true; items = mergeNearby(items, r); show(`Trong bán kính ${fmtDist(r0)}`, true); };
+    await Promise.allSettled([
+      nearbyOverpass(cat, center, radius, signal).then(add),
+      nearbyNominatim(cat, center, radius, signal).then(add)
+    ]);
+    if (!live()) return;
+    if (items.length >= 6 || radius >= 30000) break;
+    // Ít kết quả (thường gặp ở các tỉnh) → mở rộng bán kính
+    radius = Math.min(radius * 3, 30000);
+    items = mergeNearby(items, tilePois(cat, center, radius));
+    show(`Ít kết quả – đang tìm rộng hơn (${fmtDist(radius)})…`, true);
   }
+  if (!live()) return;
+  if (!anyOk && !items.length) {
+    sheet.open(`<div class="place-head"><h2 class="h-ico">${icon}${cat.label}</h2></div>
+      <div class="empty">Không tải được dữ liệu – máy chủ bản đồ đang bận hoặc mạng yếu.<br><button class="pill primary" id="catRetry" style="margin-top:12px">Thử lại</button></div>`, { peek: 260, onClose: clearList });
+    $('#catRetry').onclick = () => runCategory(cat, center);
+    return;
+  }
+  show(`${items.length ? 'Trong' : 'Đã tìm trong'} bán kính ${fmtDist(radius)}${anyOk ? '' : ' · máy chủ không phản hồi, chỉ có dữ liệu trên bản đồ đã tải'}`, false);
 }
 
 function clearList() {
+  catCtl?.abort();
   core.setData('pois', null);
   $$('.chip').forEach(c => c.classList.remove('on'));
   app.list = null;
   if (app.mode === 'list') setMode('browse');
 }
 
-function showList(title, items, icon = PIN_ICO, fit = true) {
+function showList(title, items, icon = PIN_ICO, fit = true, opts = {}) {
+  const sameList = app.mode === 'list' && app.listTitle === title && sheet.isOpen;
+  const scroll = sameList ? (sheet.body?.scrollTop || 0) : 0;
   app.list = items; app.listTitle = title; app.listIcon = icon;
   core.setData('pois', { type: 'FeatureCollection', features: items.map((p, i) => ({ type: 'Feature', properties: { i, name: p.name }, geometry: { type: 'Point', coordinates: p.lngLat } })) });
   if (items.length && fit) {
     const b = bboxOf(items.slice(0, 25).map(p => p.lngLat));
     map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: { top: 130, bottom: 320, left: 40, right: 40 }, maxZoom: 16 });
   }
-  const html = `<div class="place-head"><h2>${escapeHtml(title)}</h2><div class="cat">${items.length} kết quả</div></div>
-    ${items.length ? items.map((p, i) => placeItem(p, icon, `data-li="${i}"`)).join('') : '<div class="empty">Không tìm thấy kết quả nào quanh đây.</div>'}`;
-  sheet.open(html, { peek: 300, onClose: clearList });
+  const sub = [`${items.length} kết quả`, opts.note].filter(Boolean).join(' · ');
+  const empty = opts.loading ? '' : `<div class="empty">Không tìm thấy kết quả nào quanh đây.<br><small>Bản đồ mở (OpenStreetMap) ở khu vực này chưa có dữ liệu loại địa điểm này. Bạn có thể kéo bản đồ sang nơi khác rồi bấm lại, hoặc tự bổ sung trên openstreetmap.org để mọi người cùng dùng.</small>${opts.retry ? '<br><button class="pill" id="catRetry" style="margin-top:12px">Thử lại</button>' : ''}</div>`;
+  const html = `<div class="place-head"><h2>${escapeHtml(title)}</h2><div class="cat">${escapeHtml(sub)}</div></div>
+    ${items.length ? items.map((p, i) => placeItem(p, icon, `data-li="${i}"`)).join('') : empty}${opts.loading ? '<div class="spinner"></div>' : ''}`;
+  sheet.open(html, { peek: 300, full: sameList && sheet.el.classList.contains('full'), onClose: clearList });
+  if (scroll && sheet.body) sheet.body.scrollTop = scroll;
+  if (opts.retry && document.getElementById('catRetry')) document.getElementById('catRetry').onclick = opts.retry;
   sheet.body.onclick = e => {
     const it = e.target.closest('[data-li]');
     if (it) selectPlace(items[+it.dataset.li], { keepList: true });

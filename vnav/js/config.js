@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.5.0';
 
 // Cấu hình nguồn dữ liệu bản đồ. Tất cả đều là dịch vụ mở/miễn phí, không cần API key.
 // Có thể thay bằng nguồn trả phí (Vietmap, Goong, MapTiler...) trong phần Cài đặt > "Style URL tùy chỉnh".
@@ -45,6 +45,7 @@ export const SOURCES = {
   // Biển báo, camera, giới hạn tốc độ, địa điểm (OSM Overpass)
   overpass: [
     'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
     'https://overpass.private.coffee/api/interpreter',
     'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
   ],

@@ -391,24 +391,89 @@ export async function enrichPlace(p) {
 }
 
 // Tìm quanh đây theo danh mục (Overpass)
+// ------------------------------------------------------------------
+//  Tìm quanh đây theo danh mục (cây xăng, trạm sạc, nhà hàng…)
+//  Hai nguồn chạy song song, kết quả về đến đâu dùng đến đó:
+//   • Nominatim  – nhanh, ổn định, tối đa 50 kết quả mỗi loại
+//   • Overpass   – đầy đủ nhất nhưng hay quá tải
+// ------------------------------------------------------------------
+
+/** '["amenity"~"^(restaurant|fast_food)$"]' → { key: 'amenity', values: ['restaurant', 'fast_food'] } */
+export function catTags(cat) {
+  const m = /\["([\w:]+)"(=|~)"\^?\(?([^"$)]+)\)?\$?"\]/.exec(cat.q);
+  return m ? { key: m[1], values: m[3].split('|') } : { key: '', values: [] };
+}
+
+function bboxAround(center, radius) {
+  const dLat = radius / 111320, dLng = radius / (111320 * Math.cos(center[1] * Math.PI / 180));
+  return [center[0] - dLng, center[1] - dLat, center[0] + dLng, center[1] + dLat];
+}
+
+function overpassToPlace(e, cat, center) {
+  const t = e.tags || {};
+  const lngLat = e.type === 'node' ? [e.lon, e.lat] : [e.center.lon, e.center.lat];
+  return {
+    name: t['name:vi'] || t.name || t.brand || t.operator || cat.label,
+    address: formatOsmTags(t),
+    category: catLabel('', Object.values(t).find(v => CAT_VI[v])) || cat.label,
+    lngLat,
+    distance: haversine(center, lngLat),
+    phone: t.phone || t['contact:phone'],
+    website: t.website || t['contact:website'],
+    hours: t.opening_hours,
+    brand: t.brand,
+    extratags: t,
+    osm: `${e.type[0].toUpperCase()}${e.id}`
+  };
+}
+
+export async function nearbyOverpass(cat, center, radius, signal) {
+  const q = `[out:json][timeout:20];(nwr${cat.q}(around:${radius},${center[1]},${center[0]}););out center tags 120;`;
+  const j = await overpass(q, signal, 15000);
+  return j.elements.map(e => overpassToPlace(e, cat, center)).sort((a, b) => a.distance - b.distance);
+}
+
+// Nominatim cho phép tìm theo thẻ: q=[amenity=fuel] trong một khung (bounded). Tối đa 2 loại / lần, cách nhau 1 giây.
+let lastNominatim = 0;
+export async function nearbyNominatim(cat, center, radius, signal) {
+  const { key, values } = catTags(cat);
+  if (!key) return [];
+  const [w, s, e, n] = bboxAround(center, radius);
+  const out = [];
+  for (const v of values.slice(0, 2)) {
+    const wait = lastNominatim + 1100 - Date.now();
+    if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    lastNominatim = Date.now();
+    const p = new URLSearchParams({ q: `[${key}=${v}]`, format: 'jsonv2', addressdetails: '1', extratags: '1', namedetails: '1',
+      limit: '50', countrycodes: 'vn', 'accept-language': 'vi', viewbox: `${w},${n},${e},${s}`, bounded: '1' });
+    const j = await fetchJSON(`${SOURCES.nominatim}/search?${p}`, { signal, timeout: 12000 });
+    for (const r of j) {
+      const pl = nominatimToPlace(r);
+      const t = r.extratags || {};
+      if (!r.name && !r.namedetails?.name) pl.name = t.brand || t.operator || cat.label;
+      pl.category = pl.category || cat.label;
+      pl.distance = haversine(center, pl.lngLat);
+      if (pl.distance <= radius * 1.05) out.push(Object.assign(pl, { phone: t.phone || t['contact:phone'], website: t.website || t['contact:website'], hours: t.opening_hours, brand: t.brand }));
+    }
+  }
+  return out;
+}
+
+/** Gộp, bỏ trùng (cùng mã OSM, hoặc cùng tên trong 40 m), sắp theo khoảng cách */
+export function mergeNearby(...lists) {
+  const out = [];
+  for (const list of lists) for (const p of list || []) {
+    const i = out.findIndex(o => (o.osm && p.osm && o.osm === p.osm) || (haversine(o.lngLat, p.lngLat) < 40 && normalizeVi(o.name) === normalizeVi(p.name)));
+    if (i < 0) out.push(p);
+    else if (!out[i].osm && p.osm) out[i] = { ...out[i], ...p };   // ưu tiên bản có đủ thông tin (từ máy chủ)
+  }
+  return out.sort((a, b) => a.distance - b.distance);
+}
+
+// Giữ cho mã cũ: tìm một lần, cả hai nguồn
 export async function searchNearby(cat, center, radius = 3000) {
-  const q = `[out:json][timeout:20];(nwr${cat.q}(around:${radius},${center[1]},${center[0]}););out center tags 80;`;
-  const j = await overpass(q);
-  return j.elements.map(e => {
-    const t = e.tags || {};
-    const lngLat = e.type === 'node' ? [e.lon, e.lat] : [e.center.lon, e.center.lat];
-    return {
-      name: t['name:vi'] || t.name || t.brand || t.operator || cat.label,
-      address: formatOsmTags(t),
-      category: cat.label,
-      lngLat,
-      distance: haversine(center, lngLat),
-      phone: t.phone || t['contact:phone'],
-      website: t.website || t['contact:website'],
-      hours: t.opening_hours,
-      brand: t.brand,
-      extratags: t,
-      osm: `${e.type[0].toUpperCase()}${e.id}`
-    };
-  }).sort((a, b) => a.distance - b.distance);
+  const [a, b] = await Promise.allSettled([nearbyOverpass(cat, center, radius), nearbyNominatim(cat, center, radius)]);
+  if (a.status === 'rejected' && b.status === 'rejected') throw a.reason;
+  return mergeNearby(a.value, b.value);
 }

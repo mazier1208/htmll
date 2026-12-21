@@ -6,13 +6,13 @@ import { SOURCES } from './config.js';
 import { haversine, projectOnLine, cumulative } from './util.js';
 
 let epIdx = 0;
-export async function overpass(query, signal) {
+export async function overpass(query, signal, timeoutMs = 25000) {
   let lastErr;
   for (let i = 0; i < SOURCES.overpass.length; i++) {
     const ep = SOURCES.overpass[(epIdx + i) % SOURCES.overpass.length];
     try {
       const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 25000);
+      const t = setTimeout(() => ctl.abort(), timeoutMs);
       signal?.addEventListener('abort', () => ctl.abort());
       const r = await fetch(ep, { method: 'POST', body: 'data=' + encodeURIComponent(query), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
       clearTimeout(t);

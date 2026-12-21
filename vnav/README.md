@@ -125,6 +125,19 @@ Cách so khớp:
 - Mỗi lần tìm, app hỏi hai lượt song song: một lượt quanh vị trí của bạn, một lượt toàn quốc theo mức độ nổi tiếng. Nhờ vậy danh sách có cả nơi gần lẫn nơi nổi tiếng.
 - Với Vietmap/Goong, kết quả gợi ý chưa có toạ độ, nên không xếp được theo khoảng cách. Các kết quả đó giữ nguyên thứ tự của nhà cung cấp.
 
+## Tìm quanh đây (cây xăng, trạm sạc, nhà hàng…)
+
+Bấm một danh mục ở thanh trên cùng hoặc trong ô tìm kiếm:
+
+1. **Hiện ngay** các địa điểm đã có trong phần bản đồ vừa tải, không cần chờ mạng.
+2. **Lấy thêm từ hai nguồn chạy song song**, kết quả về đến đâu hiện đến đó:
+   - **Nominatim** (tìm theo loại địa điểm trong khung quanh bạn): nhanh, ổn định.
+   - **Overpass**: đầy đủ nhất nhưng hay quá tải. App tự thử lần lượt 4 máy chủ Overpass.
+3. **Ít hơn 6 kết quả** (thường gặp ở các tỉnh) → tự mở rộng bán kính: 2/4/8 km → ×3 → tối đa 30 km.
+4. "Gần đây" là quanh vị trí của bạn nếu bản đồ đang ở gần bạn, còn không thì quanh vùng bản đồ đang xem.
+
+Dữ liệu là của OpenStreetMap, nên nơi nào chưa được ai vẽ thì không có. Ví dụ, khi viết phần này (12/2026), Bắc Ninh có nhiều trạm sạc trên bản đồ, còn Thanh Hóa gần như chưa có trạm nào.
+
 ## Tìm địa chỉ ở các tỉnh
 
 Dữ liệu mở (OpenStreetMap) ở nhiều tỉnh còn thiếu số nhà. VNav tìm địa chỉ theo nhiều bước (mã: `js/vnaddr.js`, `addressSearch` trong `js/search.js`):
