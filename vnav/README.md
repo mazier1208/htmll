@@ -52,6 +52,8 @@ Thanh trạng thái trên đầu menu cho biết định vị đang ở trạng 
 - App ở màn hình chính có quyền vị trí **riêng**, không dùng chung với Safari.
 - iOS có thể âm thầm từ chối khi app tự hỏi vị trí lúc vừa mở mà người dùng chưa chạm vào màn hình. Từ 1.2.1, nếu bị từ chối kiểu đó, VNav tự hỏi lại ở lần chạm đầu tiên. Nút định vị luôn hỏi lại, kể cả khi trước đó đã bị chặn.
 - Khi quay lại app (ví dụ sau khi vào Cài đặt bật quyền), VNav tự xin vị trí lại.
+- Từ 1.3.1, app ở màn hình chính **không tự xin vị trí lúc mở** nếu chưa có quyền. Nút 📍 nhấp nháy xanh và có lời nhắc; bấm nút đó thì iPhone mới hiện cửa sổ hỏi. Lý do: iOS có thể âm thầm từ chối lần xin tự động, rồi nhớ lần từ chối đó cho đến khi tải lại app. Khi đó lần bấm sau cũng không hiện cửa sổ hỏi.
+- Không thấy cửa sổ hỏi: hộp trợ giúp sẽ nói rõ lý do. Hoặc iPhone đang chặn hẳn (cần mở lại quyền trong Cài đặt, hoặc xoá biểu tượng rồi thêm lại), hoặc iPhone đang nhớ lần từ chối trong lần mở này (bấm **Tải lại app** rồi bấm 📍 ngay).
 - Nếu vẫn không được, mở hộp trợ giúp định vị › **Chi tiết kỹ thuật** › **Sao chép** rồi gửi nội dung đó cho người hỗ trợ. Nội dung gồm chế độ (Safari hay app), trạng thái quyền, mã lỗi và thời điểm từng lần hỏi.
 
 ### Đăng miễn phí bằng GitHub Pages

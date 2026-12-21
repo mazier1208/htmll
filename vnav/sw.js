@@ -1,5 +1,5 @@
 // Service worker: chạy ngoại tuyến phần giao diện, lưu đệm ô bản đồ đã xem
-const VERSION = 'vnav-v9';
+const VERSION = 'vnav-v10';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css',
