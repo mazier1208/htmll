@@ -1,5 +1,13 @@
 // Chuẩn hoá địa chỉ kiểu Việt Nam, giờ mở cửa, Plus Code và thông tin bổ sung của địa điểm.
 
+import { findProvince } from './vnaddr.js';
+
+// Tỉnh cũ đã sáp nhập (01/07/2025): "Bắc Giang" → "Bắc Giang (nay thuộc Bắc Ninh)"
+export function provinceLabel(state) {
+  const p = state && findProvince(state);
+  return p?.old ? `${state} (nay thuộc ${p.name})` : state;
+}
+
 const uniq = arr => {
   const out = [];
   for (const x of arr) {
@@ -17,7 +25,7 @@ export function formatNominatimAddress(a = {}, name = '') {
   // Lấy mọi cấp hành chính có trong dữ liệu (OSM Việt Nam ghi phường/quận ở nhiều trường khác nhau,
   // và sau sắp xếp đơn vị hành chính 2025 có nơi chỉ còn phường/xã + tỉnh/thành)
   const levels = [a.hamlet, a.neighbourhood, a.allotments, a.quarter, a.suburb, a.village,
-    a.city && a.town ? a.town : '', a.city_district, a.county, a.district, a.municipality, cityName, a.state, a.province];
+    a.city && a.town ? a.town : '', a.city_district, a.county, a.district, a.municipality, cityName, provinceLabel(a.state), provinceLabel(a.province)];
   const parts = uniq([line1, ...levels]).filter(p => p !== name);
   return {
     full: parts.join(', '),
@@ -32,7 +40,7 @@ export function formatNominatimAddress(a = {}, name = '') {
 // Địa chỉ từ Photon
 export function formatPhotonAddress(p) {
   const line1 = [p.housenumber, p.street].filter(Boolean).join(' ');
-  const parts = uniq([line1, p.locality, p.district, p.city, p.county, p.state]).filter(x => x !== p.name);
+  const parts = uniq([line1, p.locality, p.district, p.city, p.county, provinceLabel(p.state)]).filter(x => x !== p.name);
   return { full: parts.join(', '), postcode: p.postcode || '' };
 }
 

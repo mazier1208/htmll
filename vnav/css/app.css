@@ -487,3 +487,4 @@ body.mode-nav .sysbar { bottom: calc(var(--sab) + 230px); }
 #btnLocate.ask::before { content: ''; position: absolute; inset: -4px; border-radius: inherit; border: 3px solid #1a73e8; animation: locPulse 1.4s ease-out infinite; pointer-events: none; }
 @keyframes locPulse { from { opacity: .9; transform: scale(.9); } to { opacity: 0; transform: scale(1.25); } }
 .geo-now.ask { background: #e8f0fe; color: #1a73e8; }
+.item .approx { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 6px; background: #fef3e0; color: #b06000; font-size: 12px; font-weight: 600; }

@@ -444,7 +444,8 @@ function showList(title, items, icon = PIN_ICO, fit = true) {
 
 function placeItem(p, icon, attrs = '') {
   const sub = [p.category, p.address].filter(Boolean).join(' · ');
-  return `<button class="item" ${attrs}><div class="ico">${icon}</div><div class="txt"><div class="t1">${escapeHtml(p.name)}</div><div class="t2">${escapeHtml(sub)}</div></div>${p.distance != null ? `<div class="dist">${fmtDist(p.distance)}</div>` : ''}</button>`;
+  const approx = p.approx ? `<span class="approx">≈ Vị trí gần đúng</span>` : '';
+  return `<button class="item" ${attrs}><div class="ico">${icon}</div><div class="txt"><div class="t1">${escapeHtml(p.name)}</div><div class="t2">${approx}${escapeHtml(sub)}</div></div>${p.distance != null ? `<div class="dist">${fmtDist(p.distance)}</div>` : ''}</button>`;
 }
 
 // ====================================================================
@@ -601,8 +602,8 @@ async function choosePlace(p) {
 }
 
 function stripPlace(p) {
-  const { name, address, fullAddress, category, lngLat, osm, ref, phone, website, hours } = p;
-  return { name, address, fullAddress, category, lngLat, osm, ref, phone, website, hours };
+  const { name, address, fullAddress, category, lngLat, osm, ref, phone, website, hours, approx, approxNote } = p;
+  return { name, address, fullAddress, category, lngLat, osm, ref, phone, website, hours, approx, approxNote };
 }
 
 // Tìm bằng giọng nói
@@ -670,6 +671,7 @@ function renderPlace(p, { update = false } = {}) {
   const pc = plusCode(p.lngLat[1], p.lngLat[0]);
   const pcLocal = [p.ward, p.city].filter(Boolean).join(', ') || (addr.split(',').slice(-2).join(',').trim());
   const rows = [];
+  if (p.approxNote) rows.push(['⚠️', `<b>Vị trí gần đúng.</b> ${escapeHtml(p.approxNote)}`]);
   if (addr) rows.push(['📍', `<div class="addr-full">${escapeHtml(addr)}</div>${p.postcode ? `<small class="muted">Mã bưu chính: ${escapeHtml(p.postcode)}</small><br>` : ''}<button class="link" data-act="copyaddr">Sao chép địa chỉ</button>${p.addressSource ? ` <small class="muted">· Nguồn: ${escapeHtml(p.addressSource)}</small>` : ''}`]);
   else if (p._loading) rows.push(['📍', '<span class="muted">Đang tìm địa chỉ…</span>']);
   if (p.hours) {

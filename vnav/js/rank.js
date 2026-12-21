@@ -49,10 +49,13 @@ export function relevance(q, p) {
   const nq = qt.join(' '), nn = nameW.join(' ');
   const whole = qt.every(t => nameW.includes(t));                    // khớp nguyên từ, không tính gõ dở
   const lq = q.toLowerCase().trim(), accented = lq !== normalizeVi(lq) && String(p.name || '').toLowerCase().includes(lq);
-  return { name, all, whole, accented, phrase: nn.includes(nq), exact: nn === nq, starts: nn.startsWith(nq) };
+  // Cùng tên đường nhưng khác số nhà ("47 Lý Thái Tổ" ≠ "35 Lý Thái Tổ")
+  const numMismatch = /^\d/.test(qt[0]) && /^\d/.test(nameW[0] || '') && qt[0] !== nameW[0] && !(typing && qt.length === 1 && nameW[0].startsWith(qt[0]));
+  return { name, all, whole, accented, numMismatch, phrase: nn.includes(nq), exact: nn === nq, starts: nn.startsWith(nq) };
 }
 
 export function isRelevant(r) {
+  if (r.numMismatch) return false;
   return r.phrase || r.name >= 0.75 || (r.all === 1 && r.name >= 0.5);
 }
 
@@ -128,7 +131,7 @@ export function rankResults({ q, near = null, results = [], history = [], saved 
     const fame = prominence(place);
     const d = place.distance;
     let tier;
-    if (!isRelevant(r)) tier = 'other';
+    if (!isRelevant(r) && !place.addrMatch) tier = 'other';   // kết quả tìm theo địa chỉ đã được lọc khớp sẵn
     else if (d != null && d <= NEAR_M) tier = 'near';
     else if (fame >= 0.55) tier = 'famous';
     else tier = 'far';
@@ -136,8 +139,10 @@ export function rankResults({ q, near = null, results = [], history = [], saved 
   });
   const T = id => TIERS.findIndex(t => t.id === id);
   const dist = x => x.place.distance ?? Infinity;
+  const ar = x => x.place.addrRank ?? 9;   // địa chỉ đúng số nhà → ước lượng → đường → xã/phường
   rows.sort((a, b) => {
     if (a.tier !== b.tier) return T(a.tier) - T(b.tier);
+    if (ar(a) !== ar(b)) return ar(a) - ar(b);
     switch (a.tier) {
       case 'near': {
         // gần nhất trước, có ưu tiên tên khớp tốt hơn

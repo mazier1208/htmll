@@ -125,6 +125,20 @@ Cách so khớp:
 - Mỗi lần tìm, app hỏi hai lượt song song: một lượt quanh vị trí của bạn, một lượt toàn quốc theo mức độ nổi tiếng. Nhờ vậy danh sách có cả nơi gần lẫn nơi nổi tiếng.
 - Với Vietmap/Goong, kết quả gợi ý chưa có toạ độ, nên không xếp được theo khoảng cách. Các kết quả đó giữ nguyên thứ tự của nhà cung cấp.
 
+## Tìm địa chỉ ở các tỉnh
+
+Dữ liệu mở (OpenStreetMap) ở nhiều tỉnh còn thiếu số nhà. VNav tìm địa chỉ theo nhiều bước (mã: `js/vnaddr.js`, `addressSearch` trong `js/search.js`):
+
+1. **Tách địa chỉ**: số nhà, ngõ/hẻm/kiệt, đường, thôn/xóm, phường/xã, quận/huyện, tỉnh. Hiểu viết tắt (P., Q., TX, TT, TP, H.) và cả địa chỉ gõ liền không dấu phẩy, ví dụ "35 ly thai to bac ninh".
+2. **Tìm trong đúng tỉnh**: lấy khung ranh giới tỉnh từ OpenStreetMap rồi chỉ tìm trong đó.
+   - Có sẵn bảng 34 tỉnh, thành sau sắp xếp ngày 01/07/2025 cùng các tỉnh cũ đã nhập vào. Gõ "Bắc Giang", "Thái Bình", "Nam Định"… vẫn tìm được. Địa chỉ hiển thị kèm ghi chú, ví dụ "Bắc Giang (nay thuộc Bắc Ninh)".
+3. **Có đúng số nhà trên bản đồ** → ghim đúng vị trí.
+4. **Chưa có số nhà** → ước lượng giữa hai số nhà lân cận cùng bên đường (chẵn/lẻ), hoặc ghim gần số gần nhất. Kết quả có nhãn **≈ Vị trí gần đúng** và ghi rõ cách ước lượng.
+5. **Không có số nhà lân cận** → ghim trên con đường đó. **Không có đường** → ghim ở thôn/xã/phường.
+6. Gõ tên địa điểm kèm tỉnh ("chợ nhớn bắc ninh", "vincom thanh hóa") → chỉ tìm trong tỉnh đó.
+
+Muốn đủ số nhà như Google Maps thì cần nguồn dữ liệu thương mại có số nhà ở Việt Nam. Nhập API key **Vietmap** hoặc **Goong** trong **Cài đặt → Nguồn địa chỉ** (xem mục dưới). Google không cho dùng dữ liệu địa điểm của họ trên bản đồ không phải của Google, nên VNav không lấy dữ liệu từ Google Maps.
+
 ## Nguồn dữ liệu (mở, miễn phí, không cần API key)
 
 - Bản đồ: © OpenStreetMap contributors, [OpenFreeMap](https://openfreemap.org)
@@ -174,6 +188,7 @@ vnav/
 ├── js/drive.js           chế độ lái xe tự do
 ├── js/overpass.js        biển báo, camera, giới hạn tốc độ (OSM)
 ├── js/search.js          tìm kiếm, địa chỉ, quanh đây
+├── js/vnaddr.js          tách địa chỉ Việt Nam, bảng 34 tỉnh/thành sau sáp nhập 2025
 ├── js/rank.js            xếp hạng kết quả tìm kiếm (lịch sử → gần → nổi tiếng → xa → khác)
 ├── js/icons.js           vẽ biển báo kiểu QCVN 41, mũi tên rẽ
 ├── js/store.js           cài đặt, địa điểm đã lưu

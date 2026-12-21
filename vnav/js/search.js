@@ -6,6 +6,8 @@ import { overpass } from './overpass.js';
 import { store } from './store.js';
 import { PROVIDERS } from './providers.js';
 import { formatNominatimAddress, formatPhotonAddress, formatOsmTags, extraInfoRows } from './address.js';
+import { parseVnAddress, isAddressLike, provinceNames, houseNum } from './vnaddr.js';
+import { normalizeVi } from './rank.js';
 
 const CAT_VI = {
   restaurant: 'Nhà hàng', cafe: 'Quán cà phê', fuel: 'Cây xăng', hospital: 'Bệnh viện', clinic: 'Phòng khám',
@@ -48,6 +50,7 @@ function photonToPlace(f) {
     postcode: addr.postcode,
     category: catLabel(p.osm_key, p.osm_value),
     osmValue: p.osm_value, placeType: p.type,
+    _ph: { housenumber: p.housenumber || '', street: p.street || '', type: p.type || '', name: p.name || '' },
     lngLat: f.geometry.coordinates,
     osm: p.osm_type && p.osm_id ? `${p.osm_type}${p.osm_id}` : undefined,
     extent: p.extent
@@ -114,9 +117,159 @@ export async function searchPlaces(q, near, signal) {
     try { results = await pv.api.autocomplete(q, near, pv.key, signal); }
     catch (e) { if (e.name === 'AbortError') throw e; console.warn(pv.id, e); results = null; }
   }
-  if (!results || !results.length) results = await osmSearch(q, near, signal);
+  if (!results || !results.length) {
+    // Địa chỉ kiểu Việt Nam (số nhà, đường, xã/phường, tỉnh) → tìm riêng theo tỉnh, song song với tìm thường
+    const [a, b] = await Promise.allSettled([osmSearch(q, near, signal), addressSearch(q, signal)]);
+    if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    const addr = b.status === 'fulfilled' ? b.value : [];
+    const plain = a.status === 'fulfilled' ? a.value : [];
+    results = [...addr];
+    for (const m of plain) if (!results.some(r => (r.osm && r.osm === m.osm) || (haversine(r.lngLat, m.lngLat) < 30 && normalizeVi(r.name) === normalizeVi(m.name)))) results.push(m);
+  }
   if (near) results.forEach(r => { if (r.lngLat) r.distance = haversine(near, r.lngLat); });
   return results;
+}
+
+// ------------------------------------------------------------------
+//  Tìm địa chỉ Việt Nam theo tỉnh: số nhà → ước lượng theo số nhà lân cận → đường → xã/phường
+// ------------------------------------------------------------------
+const BBOX_KEY = 'vnav.provBBox.v1';
+const bboxCache = (() => { try { return JSON.parse(localStorage.getItem(BBOX_KEY) || '{}'); } catch { return {}; } })();
+
+async function photonRaw(params, signal) {
+  const j = await fetchJSON(`${SOURCES.photon}?${new URLSearchParams(params)}`, { signal, timeout: 9000 });
+  return j.features || [];
+}
+// Photon cũ không có tham số layer → thử lại không có layer
+async function photonLayer(params, signal) {
+  try { return await photonRaw(params, signal); }
+  catch (e) { if (e.name === 'AbortError' || !params.layer) throw e; const { layer, ...rest } = params; return photonRaw(rest, signal); }
+}
+
+const strip = n => normalizeVi(n).replace(/^(tinh|thanh pho|tp)\s+/, '');
+/** Khung bao của tỉnh (gồm cả các tỉnh cũ đã nhập vào), lấy từ ranh giới OSM rồi lưu lại */
+export async function provinceBBox(name, signal) {
+  if (bboxCache[name]) return bboxCache[name];
+  let box = null;
+  const names = provinceNames(name);
+  const lists = await Promise.allSettled(names.map(n => photonRaw({ q: n, limit: '8', bbox: VN_SEARCH_BBOX, lang: 'default' }, signal)));
+  lists.forEach((r, i) => {
+    if (r.status !== 'fulfilled') return;
+    const f = r.value.find(f => f.properties.extent && strip(f.properties.name) === strip(names[i])
+      && (['state', 'city', 'county'].includes(f.properties.type) || ['province', 'state', 'administrative', 'city'].includes(f.properties.osm_value)));
+    if (!f) return;
+    const [w, n, e, so] = f.properties.extent;
+    box = box ? [Math.min(box[0], w), Math.min(box[1], so), Math.max(box[2], e), Math.max(box[3], n)] : [w, so, e, n];
+  });
+  if (box) {
+    box = [box[0] - 0.03, box[1] - 0.03, box[2] + 0.03, box[3] + 0.03].map(v => +v.toFixed(4));
+    bboxCache[name] = box;
+    try { localStorage.setItem(BBOX_KEY, JSON.stringify(bboxCache)); } catch { /* đầy bộ nhớ */ }
+  }
+  return box;
+}
+
+const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+const sameStreet = (p, street) => {
+  const want = normalizeVi(street);
+  const st = normalizeVi(p._ph?.street || (p._ph?.type === 'street' ? p.name : ''));
+  return !!st && (st === want || st.endsWith(' ' + want) || want.endsWith(' ' + st));
+};
+
+export async function addressSearch(q, signal) {
+  const a = parseVnAddress(q);
+  if (!isAddressLike(a)) return [];
+  const box = a.province ? await provinceBBox(a.province, signal).catch(e => { if (e.name === 'AbortError') throw e; return null; }) : null;
+  const bbox = box ? box.join(',') : VN_SEARCH_BBOX;
+  const inArea = p => !box || (p.lngLat[0] >= box[0] && p.lngLat[0] <= box[2] && p.lngLat[1] >= box[1] && p.lngLat[1] <= box[3]);
+  const areaText = [a.hamlet, a.ward, a.district].filter(Boolean).map(normalizeVi);
+  // điểm khớp xã/phường/huyện trong địa chỉ của kết quả
+  const areaScore = p => { const t = normalizeVi([p.name, p.address].join(' ')); return areaText.filter(x => t.includes(x)).length; };
+  const base = { bbox, lang: 'default' };
+  const area = [a.ward, a.district].filter(Boolean).join(' ');
+  const jobs = {};
+  if (a.street) {
+    jobs.exact = photonRaw({ ...base, q: [a.house, a.street, area].filter(Boolean).join(' '), limit: '10' }, signal);
+    jobs.street = photonLayer({ ...base, q: [a.street, area].filter(Boolean).join(' '), layer: 'street', limit: '15' }, signal);
+    if (a.house) jobs.houses = photonLayer({ ...base, q: a.street + (area ? ' ' + area : ''), layer: 'house', limit: '40' }, signal);
+  }
+  if (a.ward || a.district || a.hamlet) jobs.area = photonRaw({ ...base, q: [a.hamlet, a.ward || a.district].filter(Boolean).join(' '), limit: '8' }, signal);
+  if (!a.street && a.rest.length) jobs.poi = photonRaw({ ...base, q: a.rest.join(' '), limit: '10' }, signal);
+  const keys = Object.keys(jobs);
+  const settled = await Promise.allSettled(keys.map(k => jobs[k]));
+  if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+  const got = {};
+  keys.forEach((k, i) => { got[k] = settled[i].status === 'fulfilled' ? settled[i].value.map(photonToPlace).filter(inArea) : []; });
+
+  const out = [];
+  const add = (p, rank) => { if (!out.some(o => (o.osm && o.osm === p.osm && !o.approx && !p.approx) || (haversine(o.lngLat, p.lngLat) < 15 && normalizeVi(o.name) === normalizeVi(p.name)))) out.push({ ...p, addrRank: rank }); };
+  const streetName = a.street;
+
+  if (a.street) {
+    const streets = (got.street || []).concat(got.exact || []).filter(p => sameStreet(p, a.street) && p._ph.type === 'street')
+      .sort((x, y) => areaScore(y) - areaScore(x));
+    const best = streets[0];
+    if (a.house) {
+      const wantN = String(a.house).toLowerCase();
+      const exact = [...(got.exact || []), ...(got.houses || [])].filter(p => p._ph.housenumber.toLowerCase() === wantN && sameStreet(p, a.street))
+        .sort((x, y) => areaScore(y) - areaScore(x));
+      exact.forEach(p => add(p, 0));
+      if (!exact.length) {
+        // Ước lượng theo số nhà lân cận trên cùng con đường (số chẵn/lẻ cùng một bên)
+        const n = houseNum(a.house);
+        let nb = [...(got.houses || []), ...(got.exact || [])].filter(p => houseNum(p._ph.housenumber) != null && sameStreet(p, a.street));
+        if (best) nb = nb.filter(p => haversine(p.lngLat, best.lngLat) < 4000);
+        else if (areaText.length) { const top = Math.max(0, ...nb.map(areaScore)); nb = nb.filter(p => areaScore(p) === top); }
+        const side = nb.filter(p => houseNum(p._ph.housenumber) % 2 === n % 2);
+        const pool = side.length >= 2 ? side : nb;
+        const lower = pool.filter(p => houseNum(p._ph.housenumber) < n).sort((x, y) => houseNum(y._ph.housenumber) - houseNum(x._ph.housenumber))[0];
+        const upper = pool.filter(p => houseNum(p._ph.housenumber) > n).sort((x, y) => houseNum(x._ph.housenumber) - houseNum(y._ph.housenumber))[0];
+        const ref = upper || lower || best;
+        const name = [a.house, a.alley, streetName].filter(Boolean).join(' ');
+        // địa chỉ của khu vực (bỏ "47 Lý Thái Tổ" của nhà lân cận)
+        const areaAddr = from => {
+          const parts = (from.address || '').split(', ');
+          if (from._ph?.housenumber && parts[0] && normalizeVi(parts[0]).startsWith(normalizeVi(from._ph.housenumber))) parts.shift();
+          if (from._ph?.type === 'street' && normalizeVi(parts[0]) === normalizeVi(from.name)) parts.shift();
+          return parts.join(', ');
+        };
+        const mk = (lngLat, note, kind, from) => ({
+          name, address: areaAddr(from), category: '', lngLat, approx: kind, approxNote: note,
+          ward: from.ward, city: from.city
+        });
+        if (lower && upper && haversine(lower.lngLat, upper.lngLat) < 1500 && houseNum(upper._ph.housenumber) - houseNum(lower._ph.housenumber) <= 300) {
+          const l = houseNum(lower._ph.housenumber), u = houseNum(upper._ph.housenumber);
+          add(mk(lerp(lower.lngLat, upper.lngLat, (n - l) / (u - l)), `Vị trí ước lượng giữa số ${lower._ph.housenumber} và số ${upper._ph.housenumber} – số ${a.house} chưa có trên bản đồ.`, 'house', upper), 1);
+        } else if (ref && ref !== best && Math.abs(houseNum(ref._ph.housenumber) - n) <= 30) {
+          add(mk(ref.lngLat, `Vị trí gần số ${ref._ph.housenumber} – số ${a.house} chưa có trên bản đồ.`, 'house', ref), 1);
+        } else if (best) {
+          add(mk(best.lngLat, `Số ${a.house} chưa có trên bản đồ – đang ghim trên đường ${best.name}. Hãy xem lại vị trí khi đến gần.`, 'street', best), 2);
+        }
+      }
+    }
+    streets.forEach(p => add(p, 3));
+  }
+  // Thôn / xã / phường / huyện
+  const areas = (got.area || []).filter(p => areaScore(p) > 0 && (['district', 'locality', 'city', 'county', 'other'].includes(p._ph.type) || ['village', 'hamlet', 'suburb', 'quarter', 'neighbourhood', 'town', 'administrative'].includes(p.osmValue)))
+    .sort((x, y) => areaScore(y) - areaScore(x));
+  if ((a.street || a.house) && !out.length && areas[0]) {
+    const ar = areas[0];
+    add({ ...ar, name: [a.house, a.alley, a.street].filter(Boolean).join(' ') || ar.name, approx: 'area',
+      approxNote: `Chưa tìm thấy ${a.street ? 'đường ' + a.street : 'địa chỉ này'} trên bản đồ – đang ghim ở ${ar.name}.` }, 4);
+  }
+  areas.forEach(p => add(p, 5));
+  (got.poi || []).forEach(p => add(p, 6));
+
+  // Không có gì: thử Nominatim, giới hạn trong tỉnh
+  if (!out.length) {
+    try {
+      const p = new URLSearchParams({ q, format: 'jsonv2', addressdetails: '1', namedetails: '1', limit: '5', countrycodes: 'vn', 'accept-language': 'vi' });
+      if (box) { p.set('viewbox', box.join(',')); p.set('bounded', '1'); }
+      const j = await fetchJSON(`${SOURCES.nominatim}/search?${p}`, { signal, timeout: 10000 });
+      j.map(nominatimToPlace).forEach(x => add(x, 6));
+    } catch (e) { if (e.name === 'AbortError') throw e; }
+  }
+  return out.map(p => ({ ...p, addrMatch: true }));
 }
 
 // Lấy toạ độ cho kết quả của Vietmap/Goong (kết quả gợi ý chưa có toạ độ)
