@@ -47,6 +47,13 @@ Trong app: **Menu › Trợ giúp › Định vị không hoạt động?** (ho�
 
 Thanh trạng thái trên đầu menu cho biết định vị đang ở trạng thái nào (đã định vị / đang tìm / bị chặn).
 
+**Safari có vị trí nhưng app ở màn hình chính thì không** (đã sửa ở 1.2.1):
+
+- App ở màn hình chính có quyền vị trí **riêng**, không dùng chung với Safari.
+- iOS có thể âm thầm từ chối khi app tự hỏi vị trí lúc vừa mở mà người dùng chưa chạm vào màn hình. Từ 1.2.1, nếu bị từ chối kiểu đó, VNav tự hỏi lại ở lần chạm đầu tiên. Nút định vị luôn hỏi lại, kể cả khi trước đó đã bị chặn.
+- Khi quay lại app (ví dụ sau khi vào Cài đặt bật quyền), VNav tự xin vị trí lại.
+- Nếu vẫn không được, mở hộp trợ giúp định vị › **Chi tiết kỹ thuật** › **Sao chép** rồi gửi nội dung đó cho người hỗ trợ. Nội dung gồm chế độ (Safari hay app), trạng thái quyền, mã lỗi và thời điểm từng lần hỏi.
+
 ### Đăng miễn phí bằng GitHub Pages
 
 1. Vào **Settings → Pages** của kho → *Source*: **Deploy from a branch**.

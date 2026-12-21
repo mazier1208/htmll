@@ -67,6 +67,8 @@ function onPosition(p) {
   app.geoDenied = false;
   app.geoError = null;
   const first = !app.myPos;
+  if (first || app.geoState !== 'ok') geoLog(`có vị trí, sai số ${Math.round(p.coords.accuracy)} m`);
+  app.lastFixAt = Date.now();
   app.myPos = [p.coords.longitude, p.coords.latitude];
   app.myAccuracy = p.coords.accuracy;
   if (p.coords.heading != null && !isNaN(p.coords.heading) && p.coords.speed > 1) app.myHeading = p.coords.heading;
@@ -82,9 +84,27 @@ function onPosition(p) {
   const me = app.dir.points.find(q => q?.me);
   if (me) me.lngLat = app.myPos;
 }
+const STANDALONE = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+app.geoLog = [];
+function geoLog(ev) {
+  const t = new Date().toLocaleTimeString('vi-VN', { hour12: false });
+  const last = app.geoLog.length - 1, m = last >= 0 && /^(\S+) (.*?)(?: ×(\d+))?$/.exec(app.geoLog[last]);
+  if (m && m[2] === ev) { app.geoLog[last] = `${t} ${ev} ×${(+m[3] || 1) + 1}`; return; }
+  app.geoLog.push(`${t} ${ev}`);
+  if (app.geoLog.length > 12) app.geoLog.shift();
+}
+let geoAskedAt = 0, geoGesture = false;
 function onGeoError(err) {
   app.geoError = err.code;
+  const ms = Date.now() - geoAskedAt;
+  geoLog(`lỗi ${err.code} (${['', 'bị từ chối', 'không xác định được', 'quá thời gian'][err.code] || '?'}) sau ${ms} ms${geoGesture ? ', có chạm' : ', tự động'}${err.message ? ': ' + err.message : ''}`);
   if (err.code === 1) {
+    // Bị từ chối ngay lập tức khi app chưa được chạm vào: iOS (nhất là app ở MH chính) có thể chặn
+    // yêu cầu không do người dùng bấm. Chờ lần chạm đầu tiên rồi hỏi lại một lần.
+    if (!geoGesture && ms < 1500 && !app.geoRetryArmed) {
+      app.geoRetryArmed = true;
+      document.addEventListener('pointerup', () => { geoLog('thử lại sau lần chạm đầu'); requestLocationNow(); }, { once: true, capture: true });
+    }
     app.geoDenied = true;
     if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
     geoWatch = null;
@@ -100,14 +120,43 @@ function onGeoError(err) {
 }
 function startLocation(force = false) {
   if (!navigator.geolocation) { setGeoState('unsupported'); return; }
+  app.geoStarted = true;
+  // App ở MH chính vừa mở có thể chưa "hiện" hẳn: hỏi vị trí khi app đã hiện ra
+  if (document.visibilityState !== 'visible') { document.addEventListener('visibilitychange', () => startLocation(force), { once: true }); return; }
   if (geoWatch != null && !force) return;
   if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
   setGeoState(app.myPos ? 'ok' : 'wait');
+  geoAskedAt = Date.now();
+  geoLog(`yêu cầu vị trí${geoGesture ? ' (người dùng bấm)' : ''}${STANDALONE ? ' · app MH chính' : ' · Safari'}`);
   geoWatch = navigator.geolocation.watchPosition(onPosition, onGeoError,
     { enableHighAccuracy: true, maximumAge: 5000, timeout: 25000 });
   // iOS đôi khi chỉ trả watch sau khi có 1 lần getCurrentPosition
   navigator.geolocation.getCurrentPosition(onPosition, onGeoError, { enableHighAccuracy: false, maximumAge: 60000, timeout: 15000 });
 }
+/** Gọi trong lúc người dùng bấm (iOS chỉ hiện hộp hỏi quyền chắc chắn khi có thao tác) */
+let lastAskNow = 0;
+function requestLocationNow() {
+  if (Date.now() - lastAskNow < 400) return;   // nút + chạm đầu tiên cùng lúc → chỉ hỏi một lần
+  lastAskNow = Date.now();
+  geoGesture = true;
+  app.geoDenied = false;
+  startLocation(true);
+  setTimeout(() => { geoGesture = false; }, 1000);
+}
+// Quay lại app (vd. sau khi vào Cài đặt bật vị trí): iOS đã tạm dừng theo dõi vị trí khi app ở nền → hỏi lại
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !app.geoStarted) return;
+  if (!app.myPos || app.geoDenied || Date.now() - (app.lastFixAt || 0) > 30000) { geoLog('quay lại app → hỏi lại vị trí'); startLocation(true); }
+});
+// Quyền thay đổi (Safari hỗ trợ Permissions API từ iOS 16)
+navigator.permissions?.query({ name: 'geolocation' }).then(ps => {
+  app.geoPerm = ps.state;
+  ps.onchange = () => {
+    app.geoPerm = ps.state; geoLog('quyền vị trí đổi thành: ' + ps.state);
+    if (ps.state === 'granted' && !app.myPos) startLocation(true);
+  };
+}).catch(() => {});
+
 /** Trạng thái định vị: hiện trên nút định vị và trong menu */
 function setGeoState(st) {
   app.geoState = st;
@@ -130,25 +179,55 @@ map.on('zoomstart', e => { if (e.originalEvent) app.userMovedMap = true; });
 
 /** Hướng dẫn sửa lỗi định vị trên iPhone */
 function openLocationHelp() {
-  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  const standalone = STANDALONE;
   const inApp = /FBAN|FBAV|Instagram|Zalo|Line\/|MicroMessenger/i.test(navigator.userAgent);
   const insecure = !window.isSecureContext;
-  const stLabel = { ok: '✓ Đã có vị trí', wait: 'Đang chờ GPS…', weak: 'Tín hiệu yếu', denied: '✗ iPhone đang chặn vị trí', unsupported: 'Không hỗ trợ', off: 'Chưa bật' }[app.geoState || 'off'];
-  openModal(`<div class="modal-head"><h3>📍 Bật định vị</h3><button class="ic" data-close>✕</button></div>
-    <div class="geo-now ${app.geoState || 'off'}">Trạng thái: <b>${stLabel}</b></div>
-    ${insecure ? '<div class="warn-box">Trang đang mở bằng <b>http://</b>. iPhone chỉ cho định vị trên <b>https://</b> – hãy mở bằng địa chỉ https.</div>' : ''}
-    ${inApp ? '<div class="warn-box">Bạn đang mở trong Zalo/Facebook – các app này thường chặn vị trí. Bấm <b>⋯</b> › <b>Mở bằng Safari</b>.</div>' : ''}
-    <ol class="help-steps">
+  const stLabel = () => ({ ok: '✓ Đã có vị trí', wait: 'Đang hỏi iPhone…', weak: 'Tín hiệu yếu – đang thử lại', denied: '✗ iPhone đang chặn vị trí', unsupported: 'Không hỗ trợ', off: 'Chưa bật' }[app.geoState || 'off']);
+  const details = () => [
+    `Chế độ: ${standalone ? 'app ở màn hình chính' : 'Safari'} · https: ${window.isSecureContext ? 'có' : 'KHÔNG'}`,
+    `Quyền (Permissions API): ${app.geoPerm || 'không rõ'} · lỗi cuối: ${app.geoError ?? 'không'}`,
+    `iOS: ${(/OS (\d+[_\d]*)/.exec(navigator.userAgent)?.[1] || '?').replace(/_/g, '.')} · VNav ${APP_VERSION}`,
+    ...app.geoLog
+  ].join('\n');
+  const steps = standalone ? `
+      <li>App ở màn hình chính được cấp quyền vị trí <b>riêng</b>, khác với Safari. Bấm <b>Thử lại</b> bên dưới – nếu iPhone hỏi “VNav muốn dùng vị trí”, chọn <b>Cho phép khi dùng ứng dụng</b>.</li>
+      <li><b>Cài đặt</b> › <b>Quyền riêng tư &amp; Bảo mật</b> › <b>Dịch vụ định vị</b> → bật; kéo xuống <b>Trang web Safari</b> → <b>Khi dùng ứng dụng</b> + bật <b>Vị trí chính xác</b> (mục này áp dụng cho cả app ở màn hình chính).</li>
+      <li>Nếu bấm Thử lại mà iPhone <b>không hỏi</b> và vẫn báo chặn: iPhone đã nhớ lần “Không cho phép” trước đó của app này. Giữ biểu tượng VNav › <b>Xoá Bookmark</b>, mở lại link trong Safari › Chia sẻ › <b>Thêm vào MH chính</b>, mở app và chọn <b>Cho phép</b>.</li>
+      <li>Có bật giới hạn <b>Thời gian sử dụng</b>: Cài đặt › Thời gian sử dụng › Nội dung &amp; quyền riêng tư › <b>Dịch vụ định vị</b> → <b>Cho phép thay đổi</b>.</li>`
+    : `
       <li><b>Cài đặt</b> › <b>Quyền riêng tư &amp; Bảo mật</b> › <b>Dịch vụ định vị</b> → bật.</li>
       <li>Cùng màn hình đó, kéo xuống <b>Trang web Safari</b> → chọn <b>Khi dùng ứng dụng</b>, bật <b>Vị trí chính xác</b>.</li>
-      <li>Quay lại Safari, bấm <b>aA</b> (hoặc biểu tượng ⋯) trên thanh địa chỉ › <b>Cài đặt trang web</b> › <b>Vị trí</b> → <b>Cho phép</b>.</li>
-      <li><b>Cài đặt</b> › <b>Safari</b> › <b>Vị trí</b> → chọn <b>Hỏi</b> hoặc <b>Cho phép</b> (không để <b>Từ chối</b>).</li>
-      ${standalone ? '<li>Đã lỡ bấm “Không cho phép” trong app ở màn hình chính: xoá biểu tượng VNav, mở lại bằng Safari, cho phép vị trí rồi thêm lại vào MH chính.</li>' : ''}
-      <li>Làm xong bấm <b>Thử lại</b>. Ở trong nhà GPS có thể mất 10–30 giây.</li>
+      <li>Trong Safari, bấm <b>aA</b> (hoặc ⋯) trên thanh địa chỉ › <b>Cài đặt trang web</b> › <b>Vị trí</b> → <b>Cho phép</b>.</li>
+      <li><b>Cài đặt</b> › <b>Safari</b> › <b>Vị trí</b> → <b>Hỏi</b> hoặc <b>Cho phép</b> (không để <b>Từ chối</b>).</li>`;
+  openModal(`<div class="modal-head"><h3>📍 Bật định vị</h3><button class="ic" data-close>✕</button></div>
+    <div class="geo-now ${app.geoState || 'off'}" id="lhState">Trạng thái: <b>${stLabel()}</b></div>
+    ${insecure ? '<div class="warn-box">Trang đang mở bằng <b>http://</b>. iPhone chỉ cho định vị trên <b>https://</b> – hãy mở bằng địa chỉ https.</div>' : ''}
+    ${inApp ? '<div class="warn-box">Bạn đang mở trong Zalo/Facebook – các app này thường chặn vị trí. Bấm <b>⋯</b> › <b>Mở bằng Safari</b>.</div>' : ''}
+    <ol class="help-steps">${steps}
+      <li>Ở trong nhà GPS có thể mất 10–30 giây.</li>
     </ol>
-    <div class="row-btns"><button class="pill primary" id="lhRetry">Thử lại</button><button class="pill" id="lhReload">Tải lại trang</button></div>`);
-  $('#lhRetry').onclick = () => { closeModal(); toast('Đang xác định vị trí…'); startLocation(true); };
+    <div class="row-btns"><button class="pill primary" id="lhRetry">Thử lại</button><button class="pill" id="lhReload">Tải lại app</button></div>
+    <details class="tt-guide geo-tech"><summary>Chi tiết kỹ thuật (gửi cho người hỗ trợ)</summary>
+      <pre id="lhLog">${escapeHtml(details())}</pre>
+      <button class="pill sm" id="lhCopy">Sao chép</button>
+    </details>`);
+  const isOpen = () => !!$('#lhState') && !$('#modal').classList.contains('hidden');
+  let closing = false;
+  const refresh = () => {
+    const st = $('#lhState'); if (!isOpen()) return;
+    st.className = `geo-now ${app.geoState || 'off'}`; st.innerHTML = `Trạng thái: <b>${stLabel()}</b>`;
+    const lg = $('#lhLog'); if (lg) lg.textContent = details();
+    if (app.geoState === 'ok' && !closing) {
+      closing = true;
+      setTimeout(() => { if (isOpen()) { closeModal(); if (app.myPos) map.flyTo({ center: app.myPos, zoom: Math.max(map.getZoom(), 16) }); } }, 900);
+    }
+  };
+  const timer = setInterval(() => { if (!isOpen()) clearInterval(timer); else refresh(); }, 700);
+  $('#lhRetry').onclick = () => { app.userMovedMap = false; firstFix = true; requestLocationNow(); refresh(); };
   $('#lhReload').onclick = () => location.reload();
+  $('#lhCopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(details()); toast('Đã sao chép'); } catch { toast('Không sao chép được – hãy chụp màn hình'); }
+  };
 }
 
 function myPlace() {
@@ -176,10 +255,13 @@ async function enableCompass() {
 $('#btnLocate').addEventListener('click', async () => {
   unlockAudio();
   if (!app.myPos) {
-    if (app.geoDenied || app.geoState === 'unsupported') { openLocationHelp(); return; }
+    if (app.geoState === 'unsupported') { openLocationHelp(); return; }
     app.userMovedMap = false; firstFix = true;
     toast('Đang xác định vị trí…');
-    startLocation(true);
+    const wasDenied = app.geoDenied;
+    requestLocationNow();
+    // Vẫn bị chặn ngay lập tức → mở hướng dẫn
+    setTimeout(() => { if (app.geoDenied && !app.myPos) openLocationHelp(); }, wasDenied ? 900 : 1500);
     setTimeout(() => { if (!app.myPos && !app.geoDenied) toast('Chưa có tín hiệu – bấm giữ nút định vị để xem hướng dẫn'); }, 12000);
     return;
   }
@@ -1520,7 +1602,7 @@ function openAbout() {
 // ---- Trợ giúp ----
 function openHelp() {
   closeDrawer();
-  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  const standalone = STANDALONE;
   const rows = [
     ['loc', 'pin', '#d93025', 'Định vị không hoạt động?', 'Cách bật vị trí trên iPhone'],
     ['diag', 'pulse', '#188038', 'Kiểm tra dịch vụ & thiết bị', 'Bản đồ, tìm đường, GPS, giọng nói…'],
@@ -1692,7 +1774,7 @@ function showOnboarding() {
     const b = e.target.closest('[data-ob]');
     if (!b) return;
     const a = b.dataset.ob;
-    if (a === 'geo') { startLocation(); b.textContent = 'Đang chờ iPhone hỏi quyền…'; b.disabled = true; if (app.geoDenied) onDenied(); return; }
+    if (a === 'geo') { requestLocationNow(); b.textContent = 'Đang chờ iPhone hỏi quyền…'; b.disabled = true; if (app.geoDenied) onDenied(); return; }
     if (a === 'next') { i++; render(); }
     if (a === 'done') finish();
   };

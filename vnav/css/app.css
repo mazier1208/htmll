@@ -481,3 +481,5 @@ body.mode-nav .sysbar { bottom: calc(var(--sab) + 230px); }
 .h-ico { display: flex; align-items: center; gap: 10px; }
 .chip { font-weight: 500; }
 .qbtn { display: inline-flex; align-items: center; gap: 6px; }
+.geo-tech { margin: 10px 16px 0; }
+.geo-tech pre { white-space: pre-wrap; word-break: break-word; font: 12px/1.45 ui-monospace, Menlo, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin: 6px 0; max-height: 180px; overflow-y: auto; -webkit-user-select: text; user-select: text; }
