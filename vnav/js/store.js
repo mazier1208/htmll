@@ -22,7 +22,13 @@ const defaults = {
     customStyle: '',
     geocoder: 'osm',         // osm | vietmap | goong
     geoKey: '',
-    simSpeed: 50
+    simSpeed: 50,
+    routeEngine: 'vnav',     // vnav (tự tính trên máy) | osrm (máy chủ)
+    routePref: 'fastest',    // fastest | shortest
+    traffic: true,           // tính tắc đường (dự báo giờ cao điểm + báo cáo + trực tiếp)
+    trafficVoice: true,      // đọc cảnh báo tắc đường khi dẫn đường
+    tomtomKey: '',           // API key TomTom Traffic (tuỳ chọn) cho dữ liệu trực tiếp
+    trafficLayer: false      // lớp màu giao thông trực tiếp trên bản đồ (cần key)
   },
   places: { home: null, work: null, saved: [] },
   history: [],

@@ -1,14 +1,16 @@
 // VNav – ứng dụng bản đồ & dẫn đường Việt Nam (PWA cho iPhone)
 
 import { CATEGORIES, SOURCES } from './config.js';
-import { $, $$, toast, debounce, fmtDist, fmtDur, fmtClock, fmtCoord, escapeHtml, haversine, bboxOf, fetchJSON, unlockAudio } from './util.js';
+import { $, $$, toast, debounce, fmtDist, fmtDur, fmtClock, fmtCoord, escapeHtml, haversine, bboxOf, fetchJSON, unlockAudio, projectOnLine, pointAlong } from './util.js';
 import { store, placeId } from './store.js';
 import { MapCore } from './mapcore.js';
 import { searchPlaces, reverseGeocode, searchNearby, resolvePlace, enrichPlace } from './search.js';
 import { parseOpeningHours, openingStatus, weekTable, plusCode, shortPlusCode } from './address.js';
-import { getRoutes, VEHICLES, routeSpeedFeatures } from './routing.js';
+import { VEHICLES, routeSpeedFeatures } from './routing.js';
 import { fetchSignsInView, fetchSpeedLimitsInView } from './overpass.js';
 import { Navigator, speak } from './navigation.js';
+import { findRoutes } from './router/engine.js';
+import { addReport, reportsAlong, flowTileUrl, trafficSummary } from './traffic.js';
 import { FreeDrive } from './drive.js';
 import { maneuverSVG, signDataURL, SIGN_LABELS } from './icons.js';
 
@@ -629,11 +631,12 @@ async function computeRoutes() {
   if (pts.some(p => !p)) { sheet.close(true); core.setData('route', null); core.setData('route-alt', null); return; }
   routeCtl?.abort(); routeCtl = new AbortController();
   const vehicle = store.s.vehicle;
-  sheet.open(`<div class="spinner"></div><div class="empty" style="padding-top:0">Đang tìm đường…</div>`, { peek: 200 });
+  sheet.open(`<div class="spinner"></div><div class="empty" style="padding-top:0" id="routeProgress">Đang tìm đường…</div>`, { peek: 200 });
   try {
-    const routes = await getRoutes(pts.map(p => p.lngLat), vehicle, {
-      avoidHighway: store.s.avoidHighway, avoidToll: store.s.avoidToll, avoidFerry: store.s.avoidFerry, signal: routeCtl.signal
-    });
+    const routes = await findRoutes(pts.map(p => p.lngLat), vehicle, routeOpts({
+      signal: routeCtl.signal,
+      onProgress: t => { const el = document.getElementById('routeProgress'); if (el) el.textContent = t; }
+    }));
     app.dir.routes = routes;
     app.dir.sel = 0;
     app.dir.routesBy = { ...(app.dir.routesBy || {}), [vehicle]: routes[0] };
@@ -646,6 +649,32 @@ async function computeRoutes() {
     sheet.open(`<div class="empty">Không tìm thấy đường đi phù hợp.<br><small>${escapeHtml(e.message || '')}</small></div>`, { peek: 180 });
     core.setData('route', null); core.setData('route-alt', null);
   }
+}
+
+function routeOpts(extra = {}) {
+  const s = store.s;
+  return {
+    engine: s.routeEngine, mode: s.routePref, traffic: s.traffic, tomtomKey: s.tomtomKey,
+    avoidHighway: s.avoidHighway, avoidToll: s.avoidToll, avoidFerry: s.avoidFerry, ...extra
+  };
+}
+
+// Tách tuyến thành các đoạn theo mức độ tắc để tô màu (xanh / cam / đỏ)
+function routeFeatures(r) {
+  const c = r.congestion;
+  if (!c?.length) return [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: r.coords } }];
+  const out = [];
+  let start = 0;
+  for (let i = 1; i <= c.length; i++) {
+    if (i === c.length || c[i] !== c[start]) {
+      out.push({ type: 'Feature', properties: { congestion: c[start] }, geometry: { type: 'LineString', coordinates: r.coords.slice(start, i + 1) } });
+      start = i;
+    }
+  }
+  return out;
+}
+function drawRouteLine(r) {
+  core.setData('route', { type: 'FeatureCollection', features: routeFeatures(r) });
 }
 
 function drawWaypoints() {
@@ -663,7 +692,7 @@ function drawRoutes(fit) {
   const { routes, sel } = app.dir;
   const r = routes[sel];
   if (!r) return;
-  core.setData('route', { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: r.coords } }] });
+  drawRouteLine(r);
   core.setData('route-alt', { type: 'FeatureCollection', features: routes.map((x, i) => i === sel ? null : { type: 'Feature', properties: { idx: i }, geometry: { type: 'LineString', coordinates: x.coords } }).filter(Boolean) });
   if (store.s.speedLimits) core.setData('speedlimits', { type: 'FeatureCollection', features: routeSpeedFeatures(r) });
   if (fit) fitRoute(r.coords);
@@ -682,7 +711,7 @@ function renderRoutesSheet() {
   const now = Date.now();
   const cards = routes.map((x, i) => {
     const badges = [];
-    if (i === 0) badges.push('<span class="badge">Nhanh nhất</span>');
+    if (i === 0) badges.push(`<span class="badge">${x.mode === 'shortest' ? 'Ngắn nhất' : 'Nhanh nhất'}</span>`);
     if (x.flags.toll) badges.push('<span class="badge warn">Có trạm thu phí</span>');
     if (x.flags.motorway) badges.push('<span class="badge">Đi cao tốc</span>');
     if (x.flags.ferry) badges.push('<span class="badge warn">Có phà</span>');
@@ -693,8 +722,10 @@ function renderRoutesSheet() {
     return `<button class="route-card ${i === sel ? 'sel' : ''}" data-ri="${i}">
       <div class="rmain"><div class="rtime">${fmtDur(x.duration)} <span style="color:var(--fg2);font-weight:400;font-size:15px">(${fmtDist(x.distance)})</span></div>
       <div class="rsub">${x.via.length ? 'Qua ' + escapeHtml(x.via.join(', ')) : ''} · Đến lúc ${fmtClock(new Date(now + x.duration * 1000))}</div>
+      ${trafficLine(x)}
       <div class="badges">${badges.join('')}</div></div></button>`;
   }).join('');
+  const jams = (r.jams || []).map(j => `<button class="jam-item ${j.level}" data-sl="${j.point.join(',')}"><span class="jdot"></span><span>${j.level === 'jam' ? 'Tắc đường' : 'Đông xe, đi chậm'}${j.name ? ' – ' + escapeHtml(j.name) : ''}<small>Cách điểm đi ${fmtDist(j.startAlong)} · dài ${fmtDist(j.length)}${j.delay >= 30 ? ` · chậm ~${fmtDur(j.delay)}` : ''}</small></span></button>`).join('');
   const steps = r.steps.map(s => `<button class="step" data-sl="${s.location.join(',')}"><div class="sico">${maneuverSVG(s.type, s.modifier, 26)}</div><div class="stxt">${escapeHtml(s.text)}<div class="sdist">${s.distance ? fmtDist(s.distance) : ''}</div></div></button>`).join('');
   const html = `<div class="routes">${cards}</div>
     <div class="route-go">
@@ -702,9 +733,10 @@ function renderRoutesSheet() {
       <button class="pill" data-act="sim">▶ Mô phỏng</button>
       <button class="pill" data-act="steps">☰ Các bước</button>
     </div>
+    ${jams ? `<div class="section-title">Tình trạng giao thông trên tuyến</div><div class="jam-list">${jams}</div>` : ''}
     <div class="section-title">Hướng dẫn chi tiết · ${r.steps.length} bước</div>
     <div class="steps">${steps}</div>
-    <div class="note">Thời gian ước tính dựa trên dữ liệu đường OpenStreetMap, chưa tính tình trạng tắc đường thực tế. Luôn tuân thủ biển báo và hướng dẫn của CSGT.</div>`;
+    <div class="note">${routeNote(r)} Luôn tuân thủ biển báo và hướng dẫn của CSGT.</div>`;
   const peek = Math.min(130 + routes.length * 74, 380);
   sheet.open(html, { peek });
   sheet.body.onclick = e => {
@@ -719,14 +751,46 @@ function renderRoutesSheet() {
   };
 }
 
+function trafficLine(x) {
+  if (!store.s.traffic || x.vehicle === 'foot') return '';
+  const t = trafficSummary(x);
+  const src = t.source === 'live' ? 'Trực tiếp (TomTom)' : 'Dự báo theo giờ cao điểm';
+  if (!t.count) return `<div class="traffic-line">● Giao thông thông thoáng · <small>${src}</small></div>`;
+  const cls = t.jamCount ? 'jam' : 'slow';
+  return `<div class="traffic-line ${cls}">⚠ ${t.jamCount ? `Tắc đường: ${t.count} đoạn` : `Đông xe: ${t.count} đoạn`}${t.delay >= 60 ? `, chậm ~${fmtDur(t.delay)}` : ''} · <small>${src}</small></div>`;
+}
+
+function routeNote(r) {
+  const eng = r.engine === 'vnav'
+    ? `Tuyến do VNav tự tính trên máy (thuật toán A*, ${r.mode === 'shortest' ? 'ưu tiên quãng đường ngắn nhất' : 'ưu tiên thời gian nhanh nhất'}) từ dữ liệu đường OpenStreetMap: một chiều, cấm rẽ, cấm xe máy/ô tô, đèn tín hiệu${r.graphSize ? ` – ${r.graphSize.arcs.toLocaleString('vi-VN')} đoạn đường, ${r.computeMs} ms` : ''}.`
+    : 'Tuyến từ máy chủ OSRM (dữ liệu OpenStreetMap).';
+  const tr = !store.s.traffic || r.vehicle === 'foot' ? ''
+    : r.trafficSource === 'live' ? ' Thời gian đã tính theo tốc độ xe thực tế (TomTom).'
+    : ' Thời gian đã tính theo dự báo giờ cao điểm và báo cáo tắc đường gần đây; thêm API key TomTom trong Cài đặt để có dữ liệu trực tiếp.';
+  return escapeHtml(eng + tr + (r.note ? ' ' + r.note + '.' : ''));
+}
+
 function openRouteOptions() {
   const s = store.s;
   openModal(`<div class="modal-head"><h3>Tuỳ chọn tuyến đường</h3><button class="ic" data-close>✕</button></div>
+    <div class="section-title">Ưu tiên</div>
+    <div class="seg" id="prefSeg">
+      <button data-pref="fastest" class="${s.routePref !== 'shortest' ? 'on' : ''}">⏱ Nhanh nhất</button>
+      <button data-pref="shortest" class="${s.routePref === 'shortest' ? 'on' : ''}">📏 Ngắn nhất</button>
+    </div>
     <div class="toggles">
+      ${toggleRow('traffic', '🚦', 'Tính tắc đường', 'Tránh đoạn đang tắc / giờ cao điểm', s.traffic)}
       ${toggleRow('avoidHighway', '🛣️', 'Tránh đường cao tốc', 'Xe máy luôn tự động tránh cao tốc', s.avoidHighway)}
       ${toggleRow('avoidToll', '💵', 'Tránh trạm thu phí', '', s.avoidToll)}
       ${toggleRow('avoidFerry', '⛴️', 'Tránh phà', '', s.avoidFerry)}
-    </div>`, () => computeRoutes());
+    </div>
+    <div class="note">“Ngắn nhất” chọn tuyến có tổng quãng đường nhỏ nhất. “Nhanh nhất” tính theo tốc độ từng loại đường, đèn tín hiệu, rẽ trái/quay đầu và tình trạng tắc đường.</div>`, () => computeRoutes());
+  $('#prefSeg').onclick = e => {
+    const b = e.target.closest('[data-pref]');
+    if (!b) return;
+    store.set('routePref', b.dataset.pref);
+    $$('#prefSeg button').forEach(x => x.classList.toggle('on', x === b));
+  };
 }
 
 // Bấm vào tuyến thay thế trên bản đồ
@@ -751,14 +815,84 @@ const nav = new Navigator(core, {
   },
   onReroute: async (pos, heading) => {
     try {
-      const rest = app.dir.points.slice(1).filter(Boolean).map(p => p.lngLat);
-      const routes = await getRoutes([pos, ...rest], store.s.vehicle, { bearing: heading, avoidHighway: store.s.avoidHighway, avoidToll: store.s.avoidToll, avoidFerry: store.s.avoidFerry });
-      app.dir.routes = routes; app.dir.sel = 0;
-      core.setData('route', { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: routes[0].coords } }] });
-      nav.replaceRoute(routes[0]);
+      const routes = await findRoutes([pos, ...remainingStops(pos)], store.s.vehicle, routeOpts({ bearing: heading, reroute: true, reuse: true }));
+      useNavRoute(routes[0], routes);
       toast('Đã cập nhật lộ trình mới');
     } catch { toast('Không tính lại được lộ trình'); }
-  }
+  },
+  onJamDetected: info => handleJam(info)
+});
+
+// Các điểm dừng còn lại (bỏ các điểm trung gian đã đi qua)
+function remainingStops(pos) {
+  const pts = app.dir.points.slice(1).filter(Boolean).map(p => p.lngLat);
+  while (pts.length > 1 && haversine(pos, pts[0]) < 60) pts.shift();
+  return pts;
+}
+
+function useNavRoute(r, all) {
+  app.dir.routes = all || [r]; app.dir.sel = app.dir.routes.indexOf(r);
+  drawRouteLine(r);
+  nav.replaceRoute(r);
+}
+
+// Tắc đường khi đang dẫn đường: ghi nhận, tìm tuyến tránh và hỏi người dùng có muốn đổi không
+let jamBusy = false, offerTimer = null;
+async function handleJam({ point, heading, along, auto }) {
+  if (jamBusy || !nav.active) return;
+  jamBusy = true;
+  const r = nav.route;
+  // Đánh dấu ~400 m phía trước là đang tắc
+  reportsAlong(r.coords, r.cum, Math.max(0, along - 50), Math.min(r.distance, along + 400), heading, { factor: 0.15, source: auto ? 'auto' : 'user' });
+  if (auto) { speak('Có vẻ đường đang tắc. Đang tìm đường tránh'); toast('🚧 Phát hiện tắc đường – đang tìm đường tránh…', 3000); }
+  else toast('Đã ghi nhận tắc đường. Đang tìm đường tránh…', 3000);
+  try {
+    const routes = await findRoutes([point, ...remainingStops(point)], store.s.vehicle, routeOpts({ bearing: heading, reuse: true }));
+    if (!nav.active) return;
+    // Đoạn tắc = ~400 m phía trước trên tuyến hiện tại. Tuyến nào còn đi qua đoạn này là "đi tiếp", không qua là "đường tránh".
+    const samples = [];
+    for (let a = along + 40; a <= Math.min(r.distance, along + 400); a += 60) samples.push(pointAlong(r.coords, r.cum, a).point);
+    const passesJam = x => samples.filter(pt => projectOnLine(pt, x.coords, x.cum).dist < 25).length >= samples.length / 2;
+    const stay = routes.find(passesJam);
+    const detour = routes.filter(x => !passesJam(x)).sort((a, b) => a.duration - b.duration)[0];
+    // Thời gian nếu đi tiếp: dùng tuyến tính được, hoặc ước lượng = thời gian còn lại + thời gian chậm trong đoạn tắc
+    const v = Math.max(3, nav._expectedKmh() / 3.6);
+    const stayTime = stay ? stay.duration : nav._remainTime() + (Math.min(400, r.distance - along) / v) * (1 / 0.15 - 1);
+    const save = detour ? stayTime - detour.duration : 0;
+    if (detour && save > 120) offerRoute(detour, routes, save);
+    else {
+      if (stay) useNavRoute(stay, routes);
+      const msg = 'Không có đường tránh nhanh hơn, tiếp tục theo lộ trình hiện tại';
+      toast(msg); if (!auto) speak(msg);
+    }
+  } catch (e) {
+    console.warn(e);
+    toast('Không tìm được đường tránh');
+  } finally { jamBusy = false; }
+}
+
+function offerRoute(best, all, save) {
+  const el = $('#navOffer');
+  const via = best.via.length ? ' qua ' + best.via.join(', ') : '';
+  el.innerHTML = `<b>Có đường tránh tắc nhanh hơn ${fmtDur(save)}</b><span>${escapeHtml(via.trim() ? 'Đi' + via : '')} · ${fmtDist(best.distance)}</span>
+    <div class="row"><button class="pill primary" data-o="yes">Đổi tuyến</button><button class="pill" data-o="no">Giữ tuyến</button></div><div class="bar"></div>`;
+  el.classList.remove('hidden');
+  speak(`Có đường tránh tắc nhanh hơn khoảng ${Math.round(save / 60)} phút${via}. Bấm đổi tuyến để đi đường này`);
+  core.setData('route-alt', { type: 'FeatureCollection', features: [{ type: 'Feature', properties: { idx: -1 }, geometry: { type: 'LineString', coordinates: best.coords } }] });
+  const close = accept => {
+    clearTimeout(offerTimer);
+    el.classList.add('hidden'); el.onclick = null;
+    core.setData('route-alt', null);
+    if (accept) { useNavRoute(best, all); speak('Đã đổi sang tuyến tránh tắc'); }
+  };
+  el.onclick = e => { const b = e.target.closest('[data-o]'); if (b) close(b.dataset.o === 'yes'); };
+  clearTimeout(offerTimer);
+  offerTimer = setTimeout(() => close(true), 15000); // không trả lời → tự đổi (như các app dẫn đường)
+}
+
+$('#btnReportJam').addEventListener('click', () => {
+  if (!nav.active || !nav.lastPos) return;
+  handleJam({ point: nav.lastPos.point, heading: nav.lastPos.heading, along: nav.along, auto: false });
 });
 
 function startNav(simulate) {
@@ -775,11 +909,14 @@ function startNav(simulate) {
   $('#simVal').textContent = store.s.simSpeed;
   $('#btnNavVoice').classList.toggle('off', !store.s.voice);
   $('#btnRecenter').classList.add('hidden');
+  $('#navOffer').classList.add('hidden');
+  $('#btnReportJam').classList.toggle('hidden', r.vehicle === 'foot');
   nav.start(r, app.dir.points.map(p => p.lngLat), { simulate });
 }
 
 function stopNav(arrived = false) {
   nav.stop();
+  clearTimeout(offerTimer); $('#navOffer').classList.add('hidden');
   updatePuck(app.myPos || nav.lastPos?.point || map.getCenter().toArray(), app.myHeading, false);
   if (!app.myPos) puck.remove();
   core.is3D = !!wasPitch; core.applyDetailSettings(); update3DButton();
@@ -818,6 +955,15 @@ function renderNav(s) {
   $('#navMeta').textContent = `${fmtDur(s.remainTime)} · ${fmtDist(s.remaining)}`;
   speedBox('#spNow', '#spLimit', s.speedKmh, s.limit, s.overspeed);
   hazardBox('#navHazard', s.hazard);
+  jamBox(s.jam);
+}
+
+function jamBox(j) {
+  const el = $('#navJam');
+  if (!j) { el.classList.add('hidden'); return; }
+  el.className = 'nav-jam ' + j.level;
+  const what = j.level === 'jam' ? 'Tắc đường' : 'Đông xe, đi chậm';
+  el.innerHTML = `<span class="jdot"></span><div>${what}${j.name ? ' – ' + escapeHtml(j.name) : ''}<small>${j.inside ? 'Đang trong đoạn' : 'Phía trước ' + fmtDist(j.dist)} · dài ${fmtDist(j.length)}${j.delay >= 30 ? ` · chậm ~${fmtDur(j.delay)}` : ''}</small></div>`;
 }
 
 function laneMod(ind) {
@@ -1011,8 +1157,21 @@ core.onStyleReady = () => {
   core.applyDetailSettings();
   update3DButton();
   document.body.classList.toggle('dark', core.mapType === 'night' || core.mapType === 'satellite');
+  applyTrafficLayer();
   loadViewData();
 };
+
+// Lớp giao thông trực tiếp (ảnh raster của TomTom, nằm dưới tuyến đường)
+function applyTrafficLayer() {
+  if (!map.isStyleLoaded()) return;
+  const on = store.s.trafficLayer && store.s.tomtomKey;
+  const has = !!map.getSource('traffic-flow');
+  if (has) { map.removeLayer('traffic-flow'); map.removeSource('traffic-flow'); }
+  if (!on) return;
+  map.addSource('traffic-flow', { type: 'raster', tiles: [flowTileUrl(store.s.tomtomKey)], tileSize: 256, attribution: '© TomTom' });
+  const before = ['route-alt-casing', 'route-casing', 'route-line'].find(id => map.getLayer(id));
+  map.addLayer({ id: 'traffic-flow', type: 'raster', source: 'traffic-flow', paint: { 'raster-opacity': 0.85 } }, before);
+}
 
 // ====================================================================
 //  Lớp dữ liệu theo khung nhìn: biển báo, giới hạn tốc độ
@@ -1081,6 +1240,10 @@ $('#modal').addEventListener('change', e => {
   store.set(key, v);
   const out = t.closest('.trow')?.querySelector('output');
   if (out) out.textContent = t.value;
+  if (key === 'trafficLayer' || key === 'tomtomKey') {
+    applyTrafficLayer();
+    if (key === 'trafficLayer' && v && !store.s.tomtomKey) toast('Nhập API key TomTom trong Cài đặt để xem giao thông trực tiếp');
+  }
   if (['terrain3d', 'hillshade', 'buildings3d', 'signs', 'speedLimits'].includes(key)) {
     core.applyDetailSettings();
     if (key === 'terrain3d' && v && map.getPitch() < 30) { core.set3D(true); update3DButton(); }
@@ -1109,6 +1272,7 @@ function openLayers() {
       ${toggleRow('hillshade', '⛰️', 'Đổ bóng địa hình', '', s.hillshade)}
       ${toggleRow('signs', '🚸', 'Biển báo & camera', 'Camera tốc độ, đèn, STOP, đường sắt, gờ giảm tốc…', s.signs)}
       ${toggleRow('speedLimits', '🔴', 'Giới hạn tốc độ', 'Biển tốc độ tối đa trên từng đoạn đường', s.speedLimits)}
+      ${toggleRow('trafficLayer', '🚦', 'Giao thông trực tiếp', s.tomtomKey ? 'Màu tốc độ xe thực tế (TomTom)' : 'Cần nhập API key TomTom trong Cài đặt', s.trafficLayer)}
     </div>
     <div class="note">Nghiêng bản đồ bằng hai ngón tay vuốt lên/xuống, xoay bằng hai ngón tay để xem 3D.</div>`);
   $('#modalCard').onclick = e => {
@@ -1143,6 +1307,24 @@ function openSettings() {
       <div class="trow"><span class="tico">⚠️</span><span class="tl">Cảnh báo khi vượt quá<small>km/h so với giới hạn</small></span><input type="range" min="0" max="15" step="1" value="${s.overspeedTolerance}" data-key="overspeedTolerance"><output>${s.overspeedTolerance}</output></div>
       <div class="trow"><span class="tico">🎮</span><span class="tl">Tốc độ mô phỏng (km/h)</span><input type="range" min="10" max="120" step="5" value="${s.simSpeed}" data-key="simSpeed"><output>${s.simSpeed}</output></div>
     </div>
+    <div class="section-title">Tìm đường & giao thông</div>
+    <div class="toggles">
+      <div class="trow col"><span class="tl">Bộ tìm đường<small>VNav tự tính tuyến ngay trên điện thoại bằng thuật toán A* (tối đa ~60 km cho ô tô/xe máy, 15 km đi bộ); xa hơn tự chuyển sang máy chủ OSRM.</small></span>
+        <select data-key="routeEngine">
+          <option value="vnav" ${s.routeEngine !== 'osrm' ? 'selected' : ''}>VNav – tự tính trên máy (A*)</option>
+          <option value="osrm" ${s.routeEngine === 'osrm' ? 'selected' : ''}>Máy chủ OSRM</option>
+        </select></div>
+      <div class="trow col"><span class="tl">Ưu tiên tuyến</span>
+        <select data-key="routePref">
+          <option value="fastest" ${s.routePref !== 'shortest' ? 'selected' : ''}>Nhanh nhất (thời gian)</option>
+          <option value="shortest" ${s.routePref === 'shortest' ? 'selected' : ''}>Ngắn nhất (quãng đường)</option>
+        </select></div>
+      ${toggleRow('traffic', '🚦', 'Tính tắc đường khi tìm đường', 'Giờ cao điểm, báo cáo tắc, dữ liệu trực tiếp', s.traffic)}
+      ${toggleRow('trafficVoice', '📢', 'Thông báo tắc đường', 'Đọc cảnh báo khi sắp tới đoạn tắc', s.trafficVoice)}
+      <div class="trow col"><span class="tl">API key TomTom Traffic (tuỳ chọn)<small>Để có tốc độ xe thực tế theo thời gian thực và lớp màu giao thông trên bản đồ. Đăng ký miễn phí tại developer.tomtom.com. Không có key, VNav dùng dự báo theo giờ cao điểm + báo cáo tắc đường.</small></span>
+        <input type="text" data-key="tomtomKey" value="${escapeHtml(s.tomtomKey)}" placeholder="TomTom API key" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+      <div class="trow"><span class="tico">🧹</span><span class="tl">Xoá các báo cáo tắc đường</span><button class="pill" id="btnClearJams">Xoá</button></div>
+    </div>
     <div class="section-title">Nguồn địa chỉ & tìm kiếm</div>
     <div class="toggles">
       <div class="trow col"><span class="tl">Nguồn dữ liệu địa chỉ<small>Mặc định dùng OpenStreetMap (miễn phí). Vietmap hoặc Goong có số nhà, ngõ/hẻm, phường/xã chi tiết hơn – cần API key của bạn (đăng ký tại trang nhà phát triển của họ).</small></span>
@@ -1164,6 +1346,7 @@ function openSettings() {
     </div>`, () => { if (store.s.customStyle !== prevStyle) core.setMapType(core.mapType); });
   $('#btnTestVoice').onclick = () => speak('Sau 300 mét, rẽ phải vào phố Tràng Tiền. Phía trước có camera giám sát tốc độ.', { force: true, interrupt: true });
   $('#btnClearH').onclick = () => { store.clearHistory(); toast('Đã xoá lịch sử'); };
+  $('#btnClearJams').onclick = () => { localStorage.removeItem('vnav.jams'); toast('Đã xoá báo cáo tắc đường'); };
   $('#btnReset').onclick = () => { if (confirm('Xoá toàn bộ dữ liệu và cài đặt?')) store.reset(); };
 }
 

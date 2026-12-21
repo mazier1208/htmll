@@ -13,7 +13,8 @@ Bạn thao tác giống Google Maps: chụm hai ngón tay để phóng to/thu nh
 | Tìm kiếm | Tìm địa điểm/địa chỉ/toạ độ, gợi ý khi gõ, tìm bằng giọng nói, lịch sử, địa điểm đã lưu, Nhà/Công ty |
 | Chi tiết địa điểm | Địa chỉ đầy đủ kiểu Việt Nam (số nhà, đường, phường/xã, quận/huyện, tỉnh/thành, mã bưu chính), **giờ mở cửa + trạng thái Đang mở/Đã đóng**, điện thoại (bấm để gọi), website, email, Facebook, tiện ích (Wi‑Fi, xe lăn, thanh toán, loại xăng, đầu sạc…), **ảnh và mô tả từ Wikipedia**, **Plus Code** (dùng được trên Google Maps), toạ độ, độ cao |
 | Quanh đây | Cây xăng, trạm sạc, nhà hàng, cà phê, ATM, bãi đỗ xe, khách sạn, bệnh viện, nhà thuốc, sửa xe, công an… |
-| Chỉ đường | Ô tô, **xe máy (tự tránh cao tốc)**, xe đạp, đi bộ; nhiều phương án tuyến; thêm điểm dừng; tránh trạm thu phí/cao tốc/phà; danh sách từng bước bằng tiếng Việt |
+| Chỉ đường | Ô tô, **xe máy (tự tránh cao tốc)**, xe đạp, đi bộ; **thuật toán tìm đường riêng chạy ngay trên điện thoại** (A*), chọn **Nhanh nhất / Ngắn nhất**; nhiều phương án tuyến; thêm điểm dừng; tránh trạm thu phí/cao tốc/phà; danh sách từng bước bằng tiếng Việt |
+| Tắc đường | Tô màu tuyến **xanh / cam (đông) / đỏ (tắc)**, số đoạn tắc và thời gian chậm trên từng phương án; **đọc cảnh báo "phía trước … đang tắc"**; nút **Báo tắc**; **tự phát hiện tắc** khi xe đứng yên lâu và **đề xuất đường tránh** nhanh hơn |
 | Dẫn đường | Dẫn đường từng chặng **bằng giọng nói tiếng Việt**, mũi tên rẽ, gợi ý làn đường, giờ đến, quãng đường còn lại, **tự tính lại tuyến khi đi sai**, giữ màn hình sáng, chế độ **mô phỏng** để xem trước |
 | Cảnh báo | **Camera tốc độ**, đường sắt cắt ngang, trạm thu phí, gờ giảm tốc, khu trường học, đường cong nguy hiểm – đọc cảnh báo trước khi đến |
 | Tốc độ | Đồng hồ tốc độ, **biển giới hạn tốc độ của đoạn đường đang đi**, cảnh báo (âm thanh + giọng nói) khi vượt quá |
@@ -44,11 +45,41 @@ python3 -m http.server 8080
 # mở http://localhost:8080
 ```
 
+## Thuật toán tìm đường
+
+Mã nguồn trong `js/router/`. Chạy trong Web Worker nên không làm giật giao diện.
+
+1. **Tải mạng lưới đường thật** từ OpenStreetMap (Overpass) trong một "hành lang" quanh điểm đi – điểm đến. Ở gần điểm đi và điểm đến thì lấy cả ngõ/hẻm; ở đoạn giữa đường xa thì chỉ lấy đường lớn.
+2. **Dựng đồ thị có hướng** theo luật của từng phương tiện (`profiles.js`):
+   - **Ô tô**: đi theo đường một chiều; không vào ngõ hay đường cấm ô tô.
+   - **Xe máy**: không đi cao tốc hay đường dành riêng cho ô tô; được đi ngược chiều ở nơi có biển cho phép xe máy (`oneway:motorcycle=no`).
+   - **Đi bộ**: bỏ qua đường một chiều, đi được qua phố đi bộ, cầu thang và đường mòn.
+   - Mỗi loại đường có tốc độ trung bình riêng; đoạn có biển hạn chế tốc độ thì dùng tốc độ tối đa trên biển.
+3. **A\* trên đồ thị cạnh** (edge-based). Cách này cho phép:
+   - Xử lý **biển cấm rẽ** (cấm rẽ trái, cấm quay đầu, chỉ được đi thẳng…).
+   - Cộng thêm chi phí cho rẽ trái (VN đi bên phải nên rẽ trái phải chờ lâu hơn), quay đầu và **đèn tín hiệu**.
+   - **Nhanh nhất**: tối thiểu thời gian, có tính tắc đường. **Ngắn nhất**: tối thiểu quãng đường.
+4. **Tuyến thay thế**: tăng chi phí các đoạn của tuyến đã tìm, rồi tìm lại. Chỉ giữ tuyến khác biệt đủ nhiều (trùng dưới 75 %) và không chậm quá 45 %.
+5. **Hướng dẫn rẽ tiếng Việt**:
+   - Rẽ trái/phải, chếch, rẽ gắt.
+   - Vòng xuyến có số lối ra, nhập làn, lên/xuống đường dẫn cao tốc, ngã ba, cuối đường.
+6. Khi quãng đường quá xa, hoặc không tải được dữ liệu đường, app tự chuyển sang máy chủ OSRM. Giới hạn là khoảng 60 km cho ô tô/xe máy và 15 km cho đi bộ, tính theo đường chim bay.
+
+### Tắc đường lấy từ đâu
+
+| Nguồn | Cần gì | Ghi chú |
+|---|---|---|
+| **Dự báo giờ cao điểm** | Không cần | Theo giờ VN (cao điểm sáng ~7:45, chiều ~17:35, nhẹ hơn cuối tuần). Áp dụng ở 10 đô thị lớn (Hà Nội, TP.HCM, Đà Nẵng, Hải Phòng, Cần Thơ…). Đường lớn bị ảnh hưởng nhiều hơn ngõ. Ô tô chịu ảnh hưởng nhiều hơn xe máy. |
+| **Báo cáo tắc đường** | Không cần | Nguồn: nút **Báo tắc** khi dẫn đường, hoặc app tự phát hiện khi xe gần như đứng yên trên 90 giây ở đoạn lẽ ra chạy trên 20 km/h. Báo cáo lưu trên máy và hết hạn sau 45 phút. |
+| **Trực tiếp – TomTom Traffic** | API key miễn phí | Nhập tại **Cài đặt → Tìm đường & giao thông**. App lấy tốc độ xe thực tế dọc tuyến rồi tính lại tuyến. Cũng bật được lớp màu giao thông trên bản đồ (Lớp bản đồ → Giao thông trực tiếp). |
+
+> Các app thương mại có dữ liệu tắc đường thời gian thực vì họ thu thập GPS từ hàng triệu người dùng. VNav không có nguồn đó. Không có key TomTom, app chỉ có dự báo và báo cáo trên chính máy của bạn, không biết được tắc đường thật đang xảy ra ở nơi khác.
+
 ## Nguồn dữ liệu (mở, miễn phí, không cần API key)
 
 - Bản đồ: © OpenStreetMap contributors, [OpenFreeMap](https://openfreemap.org)
 - Vệ tinh: Esri World Imagery · Địa hình: OpenTopoMap, AWS Terrain Tiles
-- Chỉ đường: OSRM ([routing.openstreetmap.de](https://routing.openstreetmap.de) – FOSSGIS)
+- Chỉ đường: thuật toán riêng của VNav trên dữ liệu OpenStreetMap (Overpass). Dự phòng: OSRM ([routing.openstreetmap.de](https://routing.openstreetmap.de) – FOSSGIS)
 - Tìm kiếm: Photon, Nominatim · Biển báo/camera/giới hạn tốc độ: OpenStreetMap qua Overpass API
 - Thời tiết, độ cao: Open-Meteo · Thư viện bản đồ: MapLibre GL JS 5 (đi kèm trong `vendor/`)
 
@@ -68,7 +99,9 @@ Vào **Menu → Cài đặt → Style URL tùy chỉnh**, dán URL style (MapLib
 
 ## Giới hạn hiện tại (nói thẳng)
 
-- **Không có dữ liệu tắc đường thời gian thực** – thời gian là ước tính theo dữ liệu đường.
+- **Không có dữ liệu tắc đường thời gian thực nếu không nhập key TomTom.** Khi đó thời gian đi là ước tính, dựa trên loại đường, giờ cao điểm và các báo cáo tắc trên máy bạn.
+- Bộ tìm đường trên máy phải tải dữ liệu đường mỗi lần tìm tuyến mới (vài trăm KB đến vài MB), nên lần đầu có thể mất vài giây. Server Overpass miễn phí đôi khi quá tải; khi đó app tự dùng OSRM.
+- Tuỳ chọn tránh trạm thu phí hoặc tránh phà, và tránh cao tốc với ô tô, hiện do máy chủ OSRM xử lý.
 - Camera, biển báo, giới hạn tốc độ lấy từ OpenStreetMap (cộng đồng đóng góp) nên **có thể thiếu** ở một số tuyến. Bạn có thể bổ sung trên openstreetmap.org.
 - Là web app nên khi tắt màn hình/chuyển sang app khác, iOS có thể tạm dừng GPS và giọng nói. Muốn chạy nền như app gốc cần đóng gói bằng Capacitor + Xcode (cần máy Mac và tài khoản Apple Developer).
 - Luôn quan sát và tuân thủ biển báo thực tế, hiệu lệnh của CSGT.
@@ -81,7 +114,12 @@ vnav/
 ├── css/app.css           kiểu dáng (giống Google Maps, hỗ trợ tai thỏ / Dynamic Island)
 ├── js/app.js             điều khiển giao diện
 ├── js/mapcore.js         bản đồ, kiểu bản đồ, 3D, địa hình, lớp phủ
-├── js/routing.js         chỉ đường + hướng dẫn tiếng Việt
+├── js/router/worker.js   ★ thuật toán tìm đường: tải đồ thị, A*, cấm rẽ, tuyến thay thế, hướng dẫn rẽ
+├── js/router/profiles.js luật đi lại & tốc độ cho ô tô / xe máy / xe đạp / đi bộ
+├── js/router/traffic-model.js  dự báo giờ cao điểm theo đô thị và loại đường
+├── js/router/engine.js   điều phối: bộ định tuyến trên máy ↔ OSRM, dữ liệu trực tiếp
+├── js/traffic.js         báo cáo tắc đường, TomTom Traffic, phân tích đoạn tắc trên tuyến
+├── js/routing.js         chỉ đường OSRM (dự phòng) + câu hướng dẫn tiếng Việt
 ├── js/navigation.js      dẫn đường GPS, giọng nói, cảnh báo, tính lại tuyến
 ├── js/drive.js           chế độ lái xe tự do
 ├── js/overpass.js        biển báo, camera, giới hạn tốc độ (OSM)

@@ -74,6 +74,9 @@ export class Navigator {
     this.simSpeed = store.s.simSpeed || 50;
     this.lastPos = null;
     this.arrived = false;
+    this._setupRouteData();
+    this.slowSince = null;
+    this.lastJamCheck = 0;
 
     this._loadHazards();
     this._requestWakeLock();
@@ -110,16 +113,57 @@ export class Navigator {
     if (this.lastPos) this._camera(this.lastPos.point, this.lastPos.heading, true);
   }
 
+  // Thời gian luỹ kế dọc tuyến (đã gồm tắc đường dự báo/trực tiếp) và danh sách đoạn tắc
+  _setupRouteData() {
+    const r = this.route;
+    this.jams = r.jams || [];
+    this.jamWarned = new Set();
+    if (r.segDur?.length === r.coords.length - 1) {
+      const t = [0];
+      for (let i = 0; i < r.segDur.length; i++) t.push(t[i] + r.segDur[i]);
+      this.cumT = t;
+    } else this.cumT = null;
+  }
+
+  _remainTime() {
+    const r = this.route;
+    if (!this.cumT) return r.duration * (Math.max(0, r.distance - this.along) / Math.max(1, r.distance));
+    const i = Math.min(this.lastIdx, this.cumT.length - 2);
+    const segLen = Math.max(0.1, r.cum[i + 1] - r.cum[i]);
+    const inSeg = Math.min(1, Math.max(0, (this.along - r.cum[i]) / segLen));
+    return Math.max(0, this.cumT[this.cumT.length - 1] - (this.cumT[i] + (this.cumT[i + 1] - this.cumT[i]) * inSeg));
+  }
+
+  _expectedKmh() {
+    const r = this.route, i = Math.min(this.lastIdx, r.coords.length - 2);
+    if (r.segFree?.[i]) return ((r.cum[i + 1] - r.cum[i]) / r.segFree[i]) * 3.6;
+    return (r.distance / Math.max(1, r.freeDuration || r.duration)) * 3.6;
+  }
+
+  // Tự phát hiện tắc đường: xe gần như đứng yên > 90 giây trên đoạn đường lẽ ra chạy > 20 km/h
+  _detectJam(point, heading) {
+    const now = performance.now();
+    if (this.route.vehicle === 'foot') return;
+    if (this.speedKmh < 8) {
+      if (this.slowSince == null) { this.slowSince = now; this.slowAlong = this.along; }
+      const remaining = this.route.distance - this.along;
+      if (now - this.slowSince > 90000 && now - this.lastJamCheck > 180000 && remaining > 500 && this._expectedKmh() > 20) {
+        this.lastJamCheck = now;
+        this.hooks.onJamDetected?.({ point, heading, along: this.along, auto: true });
+      }
+    } else if (this.speedKmh > 15) this.slowSince = null;
+  }
+
   setSimSpeed(v) { this.simSpeed = Math.max(5, Math.min(150, v)); store.set('simSpeed', this.simSpeed); }
 
-  async _loadHazards() {
+  async _loadHazards(quiet = false) {
     try {
       const list = await fetchRouteHazards(this.route.coords, this.route.cum);
       if (!this.active) return;
       this.hazards = list.filter(h => h.kind !== 'signals' && h.kind !== 'stop' && h.kind !== 'giveway' && h.kind !== 'crossing');
       this.core.setData('route-signs', { type: 'FeatureCollection', features: this.hazards.map(h => ({ type: 'Feature', properties: { icon: h.icon, label: h.label }, geometry: { type: 'Point', coordinates: h.lngLat } })) });
       const cams = this.hazards.filter(h => h.kind === 'camera').length;
-      this.hooks.onInfo?.(cams ? `Có ${cams} camera trên lộ trình` : `Đã tải ${this.hazards.length} cảnh báo trên lộ trình`);
+      if (!quiet) this.hooks.onInfo?.(cams ? `Có ${cams} camera trên lộ trình` : `Đã tải ${this.hazards.length} cảnh báo trên lộ trình`);
     } catch (e) {
       console.warn('Không tải được cảnh báo dọc tuyến', e);
     }
@@ -209,7 +253,7 @@ export class Navigator {
     const next = r.steps[si + 1];
     const toStep = Math.max(0, step.along - this.along);
     const remaining = Math.max(0, r.distance - this.along);
-    const remainTime = r.duration * (remaining / Math.max(1, r.distance));
+    const remainTime = this._remainTime();
 
     this._voice(si, step, toStep);
 
@@ -240,13 +284,33 @@ export class Navigator {
       if (d > warnAt) break;
     }
 
+    // Tắc đường phía trước
+    let jam = null;
+    for (const j of this.jams) {
+      if (j.endAlong < this.along) continue;
+      const d = j.startAlong - this.along;
+      const warnAt = Math.max(600, Math.min(2500, (this.speedKmh / 3.6) * 60));
+      if (d <= warnAt) {
+        jam = { ...j, dist: Math.max(0, d), inside: d <= 0 };
+        if (!this.jamWarned.has(j.startAlong) && store.s.trafficVoice !== false) {
+          this.jamWarned.add(j.startAlong);
+          const what = j.level === 'jam' ? 'đang tắc' : 'đang đông xe, đi chậm';
+          const where = j.name ? `đường ${j.name} ` : '';
+          const delay = j.delay >= 60 ? `, dự kiến chậm khoảng ${Math.round(j.delay / 60)} phút` : '';
+          speak(d > 30 ? `Phía trước ${speechDist(d)}, ${where}${what}${delay}` : `Bạn đang vào đoạn ${where}${what}${delay}`);
+        }
+      }
+      break;
+    }
+    if (!this.simulate || this.simSpeed < 8) this._detectJam(point, heading);
+
     // Camera bản đồ
     if (this.follow) this._camera(point, heading);
 
     this.hooks.onUpdate?.({
       step, next, stepIndex: si, toStep, remaining, remainTime,
       eta: new Date(Date.now() + remainTime * 1000),
-      speedKmh: Math.round(this.speedKmh), limit, overspeed, hazard
+      speedKmh: Math.round(this.speedKmh), limit, overspeed, hazard, jam
     });
 
     // Đến nơi
@@ -293,7 +357,9 @@ export class Navigator {
   replaceRoute(route) {
     this.route = route;
     this.lastIdx = 0; this.along = 0; this.announced.clear(); this.hazards = []; this.hazardWarned.clear();
-    this._loadHazards();
+    this._setupRouteData();
+    this.slowSince = null;
+    this._loadHazards(true);
     if (this.simulate) this._simReset?.();
   }
 }
